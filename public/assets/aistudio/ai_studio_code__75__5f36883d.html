@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>نقشه کامل سیم‌کشی سیستم هوشمند سایلنت شو (ESP32 - ۳/۲/۱ فاز + دما + ماینر)</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #0b1220;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px;
+    font-family: Tahoma, "Segoe UI", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+  }
+  .container { max-width: 1380px; margin: 0 auto; }
+  .header {
+    background: linear-gradient(135deg, #0ea5e9 0%, #1d4ed8 100%);
+    padding: 20px 24px;
+    border-radius: 16px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.35);
+  }
+  .header h1 { margin: 0; font-size: 20px; color: #fff; }
+  .header p { margin: 4px 0 0; font-size: 13px; color: #e0f2fe; }
+  .btn-print {
+    background: rgba(255,255,255,0.18);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.4);
+    padding: 8px 16px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: bold;
+  }
+  .btn-print:hover { background: rgba(255,255,255,0.3); }
+
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .tab-btn {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 10px 16px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: bold;
+    transition: all 0.2s;
+  }
+  .tab-btn:hover { border-color: var(--accent); }
+  .tab-btn.active {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #fff;
+  }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 17px;
+    color: var(--accent);
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+    align-items: center;
+  }
+  .filter-btn {
+    background: var(--card2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 7px 13px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+  }
+  .filter-btn.active {
+    background: #0f766e;
+    border-color: #2dd4bf;
+    color: #fff;
+    font-weight: bold;
+  }
+
+  .svg-wrap {
+    background: #070d19;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    overflow-x: auto;
+    padding: 10px;
+    text-align: center;
+  }
+  svg { max-width: 100%; height: auto; }
+
+  .wire-dim { opacity: 0.12; transition: opacity 0.2s; }
+  .wire-on { opacity: 1; transition: opacity 0.2s; }
+
+  .alert {
+    padding: 13px 16px;
+    border-radius: 10px;
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .alert-danger {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid #ef4444;
+    color: #fecaca;
+  }
+  .alert-info {
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid #38bdf8;
+    color: #bae6fd;
+  }
+  .alert-ok {
+    background: rgba(34, 197, 94, 0.13);
+    border: 1px solid #22c55e;
+    color: #bbf7d0;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    margin-top: 8px;
+  }
+  th, td {
+    border: 1px solid var(--border);
+    padding: 9px 10px;
+    text-align: right;
+  }
+  th { background: #0f172a; color: var(--accent); }
+  tr:nth-child(even) { background: rgba(15, 23, 42, 0.45); }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: bold;
+    direction: ltr;
+  }
+  .b-red { background: #7f1d1d; color: #fecaca; }
+  .b-blk { background: #1e293b; color: #e2e8f0; border: 1px solid #64748b; }
+  .b-yel { background: #713f12; color: #fef08a; }
+  .b-blu { background: #1e3a8a; color: #bfdbfe; }
+  .b-grn { background: #14532d; color: #bbf7d0; }
+  .b-org { background: #7c2d12; color: #fed7aa; }
+  .b-pur { background: #581c87; color: #e9d5ff; }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+  }
+  .step-box {
+    background: var(--card2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .step-box h3 { margin: 0 0 8px; font-size: 14px; color: #38bdf8; }
+  .ltr { direction: ltr; display: inline-block; font-family: Consolas, monospace; }
+
+  @media print {
+    body { background: #fff; color: #000; padding: 0; }
+    .tabs, .filter-bar, .btn-print { display: none !important; }
+    .panel { display: block !important; page-break-inside: avoid; }
+    .card { border: 1px solid #ccc; background: #fff; color: #000; }
+    th { background: #eee; color: #000; }
+    .svg-wrap { background: #0f172a; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <div class="header">
+    <div>
+      <h1>⚡ نقشه کامل سیم‌کشی سیستم هوشمند سایلنت شو (نسخه ESP32)</h1>
+      <p>کنترل دما (DS18B20) + مانیتورینگ ولتاژ ۳ فاز / ۲ فاز / ۱ فاز (ZMPT101B) + رله/کنتاکتور + مانیتورینگ شبکه ماینرها | تمام مقاومت‌ها منحصراً 4.7kΩ</p>
+    </div>
+    <button class="btn-print" onclick="window.print()">🖨 چاپ / ذخیره PDF</button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="openTab('tab1', this)">۱. نقشه سیم‌کشی برد (ESP32 + ماژول‌ها + 4.7kΩ)</button>
+    <button class="tab-btn" onclick="openTab('tab2', this)">۲. سیم‌کشی برق قدرت (۳ فاز / ۲ فاز / ۱ فاز)</button>
+    <button class="tab-btn" onclick="openTab('tab3', this)">۳. جدول پین‌بندی و مقاومت‌های 4.7kΩ</button>
+    <button class="tab-btn" onclick="openTab('tab4', this)">۴. تست‌های حیاتی قبل از برق ۲۲۰ ولت</button>
+  </div>
+
+  <!-- ==================== TAB 1: LOW VOLTAGE & BOARD WIRING ==================== -->
+  <div id="tab1" class="panel active">
+    <div class="card">
+      <h2>🔌 نقشه شماتیک کامل بخش کنترلی (مطابق چیدمان واقعی بردهای شما در عکس‌ها)</h2>
+
+      <div class="alert alert-info">
+        <b>💡 راهنمای سریع چیدمان:</b> چیدمان پین‌های <b>ESP32 (مدل ۳۸ پایه CP2102)</b> دقیقاً مطابق عکس برد شماست (پورت USB در بالا، آنتن در پایین).
+        چون ماژول‌های <b>AC_Voltage_LM358_V3 (ZMPT101B)</b> با <b>5V</b> تغذیه می‌شوند (تا آی‌سی LM358 موج سینوسی را برش ندهد) و ورودی ESP32 حداکثر <b>3.3V</b> تحمل دارد، در خروجی هر سنسور ولتاژ یک <b>تقسیم‌کننده ۱ به ۲ با دو عدد مقاومت 4.7kΩ</b> قرار می‌دهیم تا ولتاژ به <b>1.25V ± 0.9V</b> برسد و هم کاملاً ایمن باشد و هم بیشترین دقت ADC1 را بدهد.
+      </div>
+
+      <div class="filter-bar">
+        <span style="font-size:13px; color:#94a3b8;">فیلتر نمایش سیم‌ها برای لحیم‌کاری مرحله‌به‌مرحله:</span>
+        <button class="filter-btn active" onclick="filterWires('all', this)">نمایش همه سیم‌ها</button>
+        <button class="filter-btn" onclick="filterWires('pwr', this)">🔴⚫ فقط تغذیه (5V / 3.3V / GND)</button>
+        <button class="filter-btn" onclick="filterWires('temp', this)">🌡 فقط سنسور دما (DS18B20)</button>
+        <button class="filter-btn" onclick="filterWires('relay', this)">🎛 فقط ماژول رله (JQC3F)</button>
+        <button class="filter-btn" onclick="filterWires('volt', this)">⚡ فقط ۳ ماژول ولتاژ (ZMPT101B)</button>
+      </div>
+
+      <div class="svg-wrap">
+        <svg viewBox="0 0 1240 820" width="1240" height="820" xmlns="http://www.w3.org/2000/svg" style="direction:ltr; font-family: Tahoma, Arial, sans-serif;">
+          <rect x="0" y="0" width="1240" height="820" fill="#070d19"/>
+
+          <!-- ==================== 5V EXTERNAL POWER SUPPLY ==================== -->
+          <g id="blk-psu">
+            <rect x="25" y="25" width="235" height="108" rx="10" fill="#172554" stroke="#3b82f6" stroke-width="2"/>
+            <text x="142" y="50" text-anchor="middle" fill="#93c5fd" font-size="13" font-weight="bold">آداپتور / منبع تغذیه 5V 2A</text>
+            <text x="142" y="70" text-anchor="middle" fill="#cbd5e1" font-size="11">(بسیار پایدارتر از پورت USB برای رله + وای‌فای)</text>
+            <circle cx="238" cy="95" r="7" fill="#ef4444" stroke="#fff"/>
+            <text x="223" y="99" text-anchor="end" fill="#fecaca" font-size="11" font-weight="bold">+5V OUT</text>
+            <circle cx="238" cy="117" r="7" fill="#334155" stroke="#fff"/>
+            <text x="223" y="121" text-anchor="end" fill="#cbd5e1" font-size="11" font-weight="bold">GND (-)</text>
+          </g>
+
+          <!-- ==================== DS18B20 SENSOR ==================== -->
+          <g id="blk-ds18">
+            <rect x="25" y="565" width="235" height="150" rx="10" fill="#1e293b" stroke="#eab308" stroke-width="2"/>
+            <text x="142" y="590" text-anchor="middle" fill="#fde047" font-size="13" font-weight="bold">سنسور دمای DS18B20</text>
+            <rect x="42" y="608" width="55" height="16" rx="8" fill="#94a3b8" stroke="#e2e8f0"/>
+            <line x1="97" y1="616" x2="128" y2="616" stroke="#000" stroke-width="6"/>
+            <text x="45" y="642" fill="#94a3b8" font-size="10">پراب ضدآب</text>
+            <circle cx="238" cy="610" r="6" fill="#ef4444" stroke="#fff"/>
+            <text x="223" y="614" text-anchor="end" fill="#fca5a5" font-size="11" font-weight="bold">قرمز (VCC 3.3V)</text>
+            <circle cx="238" cy="645" r="6" fill="#eab308" stroke="#fff"/>
+            <text x="223" y="649" text-anchor="end" fill="#fef08a" font-size="11" font-weight="bold">زرد (DATA)</text>
+            <circle cx="238" cy="680" r="6" fill="#0f172a" stroke="#fff"/>
+            <text x="223" y="684" text-anchor="end" fill="#cbd5e1" font-size="11" font-weight="bold">مشکی (GND)</text>
+          </g>
+
+          <!-- ==================== ESP32 38-PIN BOARD ==================== -->
+          <g id="blk-esp32">
+            <rect x="335" y="85" width="225" height="635" rx="12" fill="#111827" stroke="#475569" stroke-width="2.5"/>
+            <rect x="412" y="72" width="70" height="24" rx="3" fill="#cbd5e1" stroke="#64748b" stroke-width="2"/>
+            <text x="447" y="88" text-anchor="middle" fill="#0f172a" font-size="10" font-weight="bold">USB</text>
+            <rect x="360" y="96" width="28" height="16" rx="2" fill="#334155" stroke="#94a3b8"/>
+            <text x="374" y="123" text-anchor="middle" fill="#94a3b8" font-size="9">BOOT(G0)</text>
+            <rect x="506" y="96" width="28" height="16" rx="2" fill="#334155" stroke="#94a3b8"/>
+            <text x="520" y="123" text-anchor="middle" fill="#94a3b8" font-size="9">RST</text>
+
+            <rect x="422" y="140" width="50" height="45" rx="4" fill="#1e293b" stroke="#64748b"/>
+            <text x="447" y="166" text-anchor="middle" fill="#94a3b8" font-size="9">CP2102</text>
+
+            <rect x="392" y="455" width="110" height="150" rx="6" fill="#94a3b8" stroke="#cbd5e1" stroke-width="2"/>
+            <text x="447" y="520" text-anchor="middle" fill="#0f172a" font-size="14" font-weight="bold">ESP-32</text>
+            <text x="447" y="540" text-anchor="middle" fill="#1e293b" font-size="10">WROOM-32</text>
+            <text x="447" y="556" text-anchor="middle" fill="#1e293b" font-size="10">(38-Pin DevKit)</text>
+            <rect x="392" y="610" width="110" height="80" rx="4" fill="#0f172a" stroke="#475569" stroke-dasharray="4,3"/>
+            <text x="447" y="654" text-anchor="middle" fill="#64748b" font-size="11">آنتن Wi-Fi</text>
+            <circle cx="408" cy="195" r="5" fill="#38bdf8" stroke="#fff"/>
+            <text x="450" y="200" text-anchor="middle" fill="#7dd3fc" font-size="9">LED آبی (G2)</text>
+
+            <!-- LEFT PINS (19 pins: Top to Bottom) -->
+            <g font-size="10.5" font-weight="bold">
+              <circle cx="348" cy="135" r="5" fill="#475569"/><text x="358" y="139" fill="#64748b">CLK ✕</text>
+              <circle cx="348" cy="164" r="5" fill="#475569"/><text x="358" y="168" fill="#64748b">SD0 ✕</text>
+              <circle cx="348" cy="193" r="5" fill="#475569"/><text x="358" y="197" fill="#64748b">SD1 ✕</text>
+              <circle cx="348" cy="222" r="5" fill="#64748b"/><text x="358" y="226" fill="#94a3b8">G15</text>
+              <circle cx="348" cy="251" r="5" fill="#38bdf8"/><text x="358" y="255" fill="#7dd3fc">G2 (LED)</text>
+              <circle cx="348" cy="280" r="5" fill="#64748b"/><text x="358" y="284" fill="#94a3b8">G0 (BOOT)</text>
+              <circle cx="348" cy="309" r="5" fill="#64748b"/><text x="358" y="313" fill="#94a3b8">G4</text>
+              <circle cx="348" cy="338" r="5" fill="#64748b"/><text x="358" y="342" fill="#94a3b8">G16</text>
+              <circle cx="348" cy="367" r="5" fill="#64748b"/><text x="358" y="371" fill="#94a3b8">G17</text>
+              <circle cx="348" cy="396" r="5" fill="#64748b"/><text x="358" y="400" fill="#94a3b8">G5</text>
+              <circle cx="348" cy="425" r="5" fill="#64748b"/><text x="358" y="429" fill="#94a3b8">G18</text>
+              <circle cx="348" cy="454" r="5" fill="#64748b"/><text x="358" y="458" fill="#94a3b8">G19</text>
+              <circle cx="348" cy="483" r="6" fill="#0f172a" stroke="#fff"/><text x="358" y="487" fill="#e2e8f0">GND</text>
+              <circle cx="348" cy="512" r="5" fill="#64748b"/><text x="358" y="516" fill="#94a3b8">G21</text>
+              <circle cx="348" cy="541" r="5" fill="#475569"/><text x="358" y="545" fill="#64748b">RXD</text>
+              <circle cx="348" cy="570" r="5" fill="#475569"/><text x="358" y="574" fill="#64748b">TXD</text>
+              <circle cx="348" cy="599" r="5" fill="#64748b"/><text x="358" y="603" fill="#94a3b8">G22</text>
+              <circle cx="348" cy="628" r="5" fill="#64748b"/><text x="358" y="632" fill="#94a3b8">G23</text>
+              <circle cx="348" cy="657" r="6" fill="#0f172a" stroke="#fff"/><text x="358" y="661" fill="#e2e8f0">GND</text>
+            </g>
+
+            <!-- RIGHT PINS (19 pins: Top to Bottom) -->
+            <g font-size="10.5" font-weight="bold" text-anchor="end">
+              <circle cx="547" cy="135" r="6" fill="#ef4444" stroke="#fff"/><text x="537" y="139" fill="#fca5a5">V5 (5V)</text>
+              <circle cx="547" cy="164" r="5" fill="#475569"/><text x="537" y="168" fill="#64748b">✕ CMD</text>
+              <circle cx="547" cy="193" r="5" fill="#475569"/><text x="537" y="197" fill="#64748b">✕ SD3</text>
+              <circle cx="547" cy="222" r="5" fill="#475569"/><text x="537" y="226" fill="#64748b">✕ SD2</text>
+              <circle cx="547" cy="251" r="5" fill="#64748b"/><text x="537" y="255" fill="#94a3b8">G13</text>
+              <circle cx="547" cy="280" r="6" fill="#0f172a" stroke="#fff"/><text x="537" y="284" fill="#e2e8f0">GND</text>
+              <circle cx="547" cy="309" r="5" fill="#64748b"/><text x="537" y="313" fill="#94a3b8">G12</text>
+              <circle cx="547" cy="338" r="5" fill="#64748b"/><text x="537" y="342" fill="#94a3b8">G14</text>
+              <circle cx="547" cy="367" r="6" fill="#eab308" stroke="#fff"/><text x="537" y="371" fill="#fef08a">G27 (دما)</text>
+              <circle cx="547" cy="396" r="6" fill="#22c55e" stroke="#fff"/><text x="537" y="400" fill="#86efac">G26 (رله)</text>
+              <circle cx="547" cy="425" r="5" fill="#64748b"/><text x="537" y="429" fill="#94a3b8">G25</text>
+              <circle cx="547" cy="454" r="5" fill="#64748b"/><text x="537" y="458" fill="#94a3b8">G33</text>
+              <circle cx="547" cy="483" r="6" fill="#f97316" stroke="#fff"/><text x="537" y="487" fill="#fed7aa">G32 (فاز۱)</text>
+              <circle cx="547" cy="512" r="6" fill="#ec4899" stroke="#fff"/><text x="537" y="516" fill="#fbcfe8">G35 (فاز۲)</text>
+              <circle cx="547" cy="541" r="6" fill="#a855f7" stroke="#fff"/><text x="537" y="545" fill="#e9d5ff">G34 (فاز۳)</text>
+              <circle cx="547" cy="570" r="5" fill="#64748b"/><text x="537" y="574" fill="#94a3b8">SM (39)</text>
+              <circle cx="547" cy="599" r="5" fill="#64748b"/><text x="537" y="603" fill="#94a3b8">SP (36)</text>
+              <circle cx="547" cy="628" r="5" fill="#64748b"/><text x="537" y="632" fill="#94a3b8">EN</text>
+              <circle cx="547" cy="657" r="6" fill="#f87171" stroke="#fff"/><text x="537" y="661" fill="#fecaca">3V3 (3.3V)</text>
+            </g>
+          </g>
+
+          <!-- ==================== RELAY MODULE (JQC3F-05VDC-C) ==================== -->
+          <g id="blk-relay">
+            <rect x="650" y="35" width="180" height="190" rx="10" fill="#0f2942" stroke="#38bdf8" stroke-width="2"/>
+            <rect x="680" y="42" width="120" height="28" rx="4" fill="#0284c7" stroke="#7dd3fc"/>
+            <circle cx="702" cy="56" r="7" fill="#cbd5e1" stroke="#334155"/><text x="702" y="83" text-anchor="middle" fill="#7dd3fc" font-size="10" font-weight="bold">NC</text>
+            <circle cx="740" cy="56" r="7" fill="#cbd5e1" stroke="#334155"/><text x="740" y="83" text-anchor="middle" fill="#fde047" font-size="10" font-weight="bold">COM</text>
+            <circle cx="778" cy="56" r="7" fill="#cbd5e1" stroke="#334155"/><text x="778" y="83" text-anchor="middle" fill="#86efac" font-size="10" font-weight="bold">NO</text>
+            <rect x="682" y="92" width="116" height="75" rx="4" fill="#2563eb" stroke="#60a5fa"/>
+            <text x="740" y="122" text-anchor="middle" fill="#fff" font-size="11" font-weight="bold">ماژول رله 5V</text>
+            <text x="740" y="138" text-anchor="middle" fill="#dbeafe" font-size="10">JQC3F-05VDC-C</text>
+            <text x="740" y="154" text-anchor="middle" fill="#fde047" font-size="9.5">10A 250VAC</text>
+            <circle cx="695" cy="205" r="6" fill="#ef4444" stroke="#fff"/><text x="695" y="191" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="bold">VCC</text>
+            <circle cx="740" cy="205" r="6" fill="#0f172a" stroke="#fff"/><text x="740" y="191" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="bold">GND</text>
+            <circle cx="785" cy="205" r="6" fill="#22c55e" stroke="#fff"/><text x="785" y="191" text-anchor="middle" fill="#86efac" font-size="10" font-weight="bold">IN</text>
+          </g>
+
+          <!-- ==================== 3x ZMPT101B MODULES ==================== -->
+          <!-- Module 1: Phase 1 (L1) -->
+          <g id="blk-zmpt1">
+            <rect x="935" y="65" width="275" height="190" rx="10" fill="#0f2942" stroke="#f97316" stroke-width="2"/>
+            <text x="1072" y="88" text-anchor="middle" fill="#fed7aa" font-size="12.5" font-weight="bold">ماژول ولتاژ ۱ — فاز ۱ (L1 / تک‌فاز)</text>
+            <text x="1072" y="104" text-anchor="middle" fill="#94a3b8" font-size="10">AC_Voltage_LM358_V3 (ZMPT101B)</text>
+            <circle cx="950" cy="130" r="6" fill="#ef4444" stroke="#fff"/><text x="964" y="134" fill="#fca5a5" font-size="10.5" font-weight="bold">VCC (5V)</text>
+            <circle cx="950" cy="165" r="6" fill="#f97316" stroke="#fff"/><text x="964" y="169" fill="#fed7aa" font-size="10.5" font-weight="bold">OUT</text>
+            <circle cx="950" cy="200" r="6" fill="#0f172a" stroke="#fff"/><text x="964" y="204" fill="#cbd5e1" font-size="10.5" font-weight="bold">GND</text>
+            <circle cx="950" cy="230" r="5" fill="#0f172a" stroke="#64748b"/><text x="964" y="234" fill="#64748b" font-size="10">GND (مشترک)</text>
+            <rect x="1045" y="122" width="38" height="22" rx="2" fill="#0284c7" stroke="#bae6fd"/><circle cx="1075" cy="133" r="4" fill="#facc15"/>
+            <text x="1064" y="156" text-anchor="middle" fill="#7dd3fc" font-size="9">W104</text>
+            <rect x="1095" y="125" width="75" height="90" rx="4" fill="#2563eb" stroke="#60a5fa"/>
+            <text x="1132" y="168" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">ZMPT101B</text>
+            <text x="1132" y="185" text-anchor="middle" fill="#dbeafe" font-size="9">ایزوله AC</text>
+            <rect x="1175" y="138" width="28" height="65" rx="3" fill="#16a34a" stroke="#86efac"/>
+            <circle cx="1189" cy="154" r="6" fill="#cbd5e1"/><text x="1218" y="158" fill="#fca5a5" font-size="11" font-weight="bold">L</text>
+            <circle cx="1189" cy="186" r="6" fill="#cbd5e1"/><text x="1218" y="190" fill="#93c5fd" font-size="11" font-weight="bold">N</text>
+          </g>
+
+          <!-- Module 2: Phase 2 (L2) -->
+          <g id="blk-zmpt2">
+            <rect x="935" y="295" width="275" height="190" rx="10" fill="#0f2942" stroke="#ec4899" stroke-width="2"/>
+            <text x="1072" y="318" text-anchor="middle" fill="#fbcfe8" font-size="12.5" font-weight="bold">ماژول ولتاژ ۲ — فاز ۲ (L2 / دوفاز و سه‌فاز)</text>
+            <text x="1072" y="334" text-anchor="middle" fill="#94a3b8" font-size="10">AC_Voltage_LM358_V3 (ZMPT101B)</text>
+            <circle cx="950" cy="360" r="6" fill="#ef4444" stroke="#fff"/><text x="964" y="364" fill="#fca5a5" font-size="10.5" font-weight="bold">VCC (5V)</text>
+            <circle cx="950" cy="395" r="6" fill="#ec4899" stroke="#fff"/><text x="964" y="399" fill="#fbcfe8" font-size="10.5" font-weight="bold">OUT</text>
+            <circle cx="950" cy="430" r="6" fill="#0f172a" stroke="#fff"/><text x="964" y="434" fill="#cbd5e1" font-size="10.5" font-weight="bold">GND</text>
+            <circle cx="950" cy="460" r="5" fill="#0f172a" stroke="#64748b"/><text x="964" y="464" fill="#64748b" font-size="10">GND (مشترک)</text>
+            <rect x="1045" y="352" width="38" height="22" rx="2" fill="#0284c7" stroke="#bae6fd"/><circle cx="1075" cy="363" r="4" fill="#facc15"/>
+            <text x="1064" y="386" text-anchor="middle" fill="#7dd3fc" font-size="9">W104</text>
+            <rect x="1095" y="355" width="75" height="90" rx="4" fill="#2563eb" stroke="#60a5fa"/>
+            <text x="1132" y="398" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">ZMPT101B</text>
+            <text x="1132" y="415" text-anchor="middle" fill="#dbeafe" font-size="9">ایزوله AC</text>
+            <rect x="1175" y="368" width="28" height="65" rx="3" fill="#16a34a" stroke="#86efac"/>
+            <circle cx="1189" cy="384" r="6" fill="#cbd5e1"/><text x="1218" y="388" fill="#fca5a5" font-size="11" font-weight="bold">L</text>
+            <circle cx="1189" cy="416" r="6" fill="#cbd5e1"/><text x="1218" y="420" fill="#93c5fd" font-size="11" font-weight="bold">N</text>
+          </g>
+
+          <!-- Module 3: Phase 3 (L3) -->
+          <g id="blk-zmpt3">
+            <rect x="935" y="525" width="275" height="190" rx="10" fill="#0f2942" stroke="#a855f7" stroke-width="2"/>
+            <text x="1072" y="548" text-anchor="middle" fill="#e9d5ff" font-size="12.5" font-weight="bold">ماژول ولتاژ ۳ — فاز ۳ (L3 / سه‌فاز)</text>
+            <text x="1072" y="564" text-anchor="middle" fill="#94a3b8" font-size="10">AC_Voltage_LM358_V3 (ZMPT101B)</text>
+            <circle cx="950" cy="590" r="6" fill="#ef4444" stroke="#fff"/><text x="964" y="594" fill="#fca5a5" font-size="10.5" font-weight="bold">VCC (5V)</text>
+            <circle cx="950" cy="625" r="6" fill="#a855f7" stroke="#fff"/><text x="964" y="629" fill="#e9d5ff" font-size="10.5" font-weight="bold">OUT</text>
+            <circle cx="950" cy="660" r="6" fill="#0f172a" stroke="#fff"/><text x="964" y="664" fill="#cbd5e1" font-size="10.5" font-weight="bold">GND</text>
+            <circle cx="950" cy="690" r="5" fill="#0f172a" stroke="#64748b"/><text x="964" y="694" fill="#64748b" font-size="10">GND (مشترک)</text>
+            <rect x="1045" y="582" width="38" height="22" rx="2" fill="#0284c7" stroke="#bae6fd"/><circle cx="1075" cy="593" r="4" fill="#facc15"/>
+            <text x="1064" y="616" text-anchor="middle" fill="#7dd3fc" font-size="9">W104</text>
+            <rect x="1095" y="585" width="75" height="90" rx="4" fill="#2563eb" stroke="#60a5fa"/>
+            <text x="1132" y="628" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">ZMPT101B</text>
+            <text x="1132" y="645" text-anchor="middle" fill="#dbeafe" font-size="9">ایزوله AC</text>
+            <rect x="1175" y="598" width="28" height="65" rx="3" fill="#16a34a" stroke="#86efac"/>
+            <circle cx="1189" cy="614" r="6" fill="#cbd5e1"/><text x="1218" y="618" fill="#fca5a5" font-size="11" font-weight="bold">L</text>
+            <circle cx="1189" cy="646" r="6" fill="#cbd5e1"/><text x="1218" y="650" fill="#93c5fd" font-size="11" font-weight="bold">N</text>
+          </g>
+
+          <!-- ==================== WIRES GROUP 1: POWER (5V / 3.3V / GND) ==================== -->
+          <g class="wg wg-pwr">
+            <!-- Common +5V Bus (Red) -->
+            <path d="M 245 95 L 590 95 L 590 135 L 553 135" fill="none" stroke="#ef4444" stroke-width="3"/>
+            <path d="M 590 95 L 590 250 L 695 250 L 695 211" fill="none" stroke="#ef4444" stroke-width="3"/>
+            <path d="M 695 250 L 898 250 L 898 130 L 944 130" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+            <path d="M 898 250 L 898 360 L 944 360" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+            <path d="M 898 360 L 898 590 L 944 590" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+            <circle cx="590" cy="95" r="4" fill="#ef4444"/>
+            <circle cx="695" cy="250" r="4" fill="#ef4444"/>
+            <circle cx="898" cy="360" r="4" fill="#ef4444"/>
+            <text x="642" y="244" fill="#fca5a5" font-size="10.5" font-weight="bold">ریل +5V مشترک</text>
+
+            <!-- Common GND Bus -->
+            <path d="M 245 117 L 295 117 L 295 657 L 342 657" fill="none" stroke="#94a3b8" stroke-width="3"/>
+            <path d="M 295 680 L 244 680" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <path d="M 295 117 L 295 48 L 615 48 L 615 280" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <path d="M 553 280 L 916 280 L 916 200 L 944 200" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <path d="M 740 211 L 740 280" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <path d="M 916 280 L 916 430 L 944 430" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <path d="M 916 430 L 916 660 L 944 660" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+            <circle cx="295" cy="117" r="4" fill="#94a3b8"/>
+            <circle cx="615" cy="280" r="4" fill="#94a3b8"/>
+            <circle cx="740" cy="280" r="4" fill="#94a3b8"/>
+            <circle cx="916" cy="280" r="4" fill="#94a3b8"/>
+            <circle cx="916" cy="430" r="4" fill="#94a3b8"/>
+            <text x="447" y="40" text-anchor="middle" fill="#cbd5e1" font-size="10.5" font-weight="bold">ریل GND (منفی مشترک)</text>
+
+            <!-- 3.3V to DS18B20 Red Wire -->
+            <path d="M 553 657 L 582 657 L 582 758 L 275 758 L 275 610 L 244 610" fill="none" stroke="#f87171" stroke-width="2.5"/>
+            <text x="430" y="775" text-anchor="middle" fill="#fca5a5" font-size="10.5" font-weight="bold">تغذیه 3.3V سنسور دما (از پایه 3V3 برد ESP32)</text>
+          </g>
+
+          <!-- ==================== WIRES GROUP 2: DS18B20 + R1 (4.7k) ==================== -->
+          <g class="wg wg-temp">
+            <!-- Yellow DATA wire from DS18B20 to G27 -->
+            <path d="M 244 645 L 260 645 L 260 735 L 600 735 L 600 367 L 553 367" fill="none" stroke="#eab308" stroke-width="3"/>
+            <text x="430" y="728" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="bold">سیم زرد DATA سنسور دما به پایه G27</text>
+
+            <!-- 4.7k Pull-up resistor R1 between G27 (y=367) and 3V3 (y=657) -->
+            <circle cx="600" cy="367" r="4.5" fill="#eab308"/>
+            <circle cx="582" cy="657" r="4.5" fill="#f87171"/>
+            <path d="M 600 367 L 626 367 L 626 570" fill="none" stroke="#eab308" stroke-width="2"/>
+            <text x="626" y="562" text-anchor="middle" fill="#fde047" font-size="9.5" font-weight="bold">پول‌آپ دما</text>
+            <rect x="614" y="570" width="24" height="52" rx="4" fill="#d97706" stroke="#fef08a" stroke-width="2"/>
+            <text x="626" y="593" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="bold">R1</text>
+            <text x="626" y="607" text-anchor="middle" fill="#fef08a" font-size="9" font-weight="bold">4.7kΩ</text>
+            <path d="M 626 622 L 626 657 L 582 657" fill="none" stroke="#f87171" stroke-width="2"/>
+          </g>
+
+          <!-- ==================== WIRES GROUP 3: RELAY + R8 (4.7k) ==================== -->
+          <g class="wg wg-relay">
+            <!-- G26 to Relay IN -->
+            <path d="M 553 396 L 785 396 L 785 211" fill="none" stroke="#22c55e" stroke-width="3"/>
+            <text x="680" y="388" text-anchor="middle" fill="#86efac" font-size="10.5" font-weight="bold">فرمان رله (G26 به IN)</text>
+
+            <!-- 4.7k Pull-down resistor R8 between G26/IN and GND -->
+            <circle cx="785" cy="318" r="4.5" fill="#22c55e"/>
+            <path d="M 785 318 L 775 318" fill="none" stroke="#22c55e" stroke-width="2"/>
+            <rect x="725" y="307" width="50" height="22" rx="4" fill="#047857" stroke="#86efac" stroke-width="2"/>
+            <text x="750" y="322" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="bold">R8 4.7k</text>
+            <path d="M 725 318 L 712 318 L 712 280" fill="none" stroke="#94a3b8" stroke-width="2"/>
+            <circle cx="712" cy="280" r="4" fill="#94a3b8"/>
+            <text x="750" y="344" text-anchor="middle" fill="#86efac" font-size="9">پول‌داون ایمنی بوت</text>
+          </g>
+
+          <!-- ==================== WIRES GROUP 4: 3x VOLTAGE DIVIDERS (ZERO CROSSING!) ==================== -->
+          <g class="wg wg-volt">
+            <!-- Shared vertical GND rail for voltage dividers at x=735 (y=280 down to y=700) -->
+            <line x1="735" y1="280" x2="735" y2="700" stroke="#94a3b8" stroke-width="2" stroke-dasharray="5,3"/>
+            <circle cx="735" cy="280" r="4" fill="#94a3b8"/>
+
+            <!-- PHASE 1 (TOP): ZMPT1 OUT (944,165) -> R2 -> Node (815,483) -> G32 (553,483) ; Node -> R3 -> GND(735,442) -->
+            <path d="M 944 165 L 875 165 L 875 300" fill="none" stroke="#f97316" stroke-width="2.5"/>
+            <rect x="863" y="300" width="24" height="50" rx="4" fill="#9a3412" stroke="#fed7aa" stroke-width="2"/>
+            <text x="875" y="322" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R2</text>
+            <text x="875" y="336" text-anchor="middle" fill="#fed7aa" font-size="8.5" font-weight="bold">4.7kΩ</text>
+            <path d="M 875 350 L 875 483 L 553 483" fill="none" stroke="#f97316" stroke-width="3"/>
+            <circle cx="815" cy="483" r="5" fill="#f97316" stroke="#fff"/>
+            <!-- R3 to GND -->
+            <path d="M 815 483 L 815 442 L 802 442" fill="none" stroke="#f97316" stroke-width="2"/>
+            <rect x="752" y="431" width="50" height="22" rx="4" fill="#9a3412" stroke="#fed7aa" stroke-width="2"/>
+            <text x="777" y="446" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R3 4.7k</text>
+            <path d="M 752 442 L 735 442" fill="none" stroke="#94a3b8" stroke-width="2"/>
+            <circle cx="735" cy="442" r="4" fill="#94a3b8"/>
+            <text x="645" y="476" fill="#fed7aa" font-size="10" font-weight="bold">فاز ۱ ← G32</text>
+
+            <!-- PHASE 2 (MID): ZMPT2 OUT (944,395) -> R4 -> Node (815,512) -> G35 (553,512) ; Node -> R5 -> GND(735,555) -->
+            <path d="M 944 395 L 900 395 L 900 512 L 892 512" fill="none" stroke="#ec4899" stroke-width="2.5"/>
+            <rect x="842" y="501" width="50" height="22" rx="4" fill="#831843" stroke="#fbcfe8" stroke-width="2"/>
+            <text x="867" y="516" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R4 4.7k</text>
+            <path d="M 842 512 L 553 512" fill="none" stroke="#ec4899" stroke-width="3"/>
+            <circle cx="815" cy="512" r="5" fill="#ec4899" stroke="#fff"/>
+            <!-- R5 to GND -->
+            <path d="M 815 512 L 815 555 L 802 555" fill="none" stroke="#ec4899" stroke-width="2"/>
+            <rect x="752" y="544" width="50" height="22" rx="4" fill="#831843" stroke="#fbcfe8" stroke-width="2"/>
+            <text x="777" y="559" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R5 4.7k</text>
+            <path d="M 752 555 L 735 555" fill="none" stroke="#94a3b8" stroke-width="2"/>
+            <circle cx="735" cy="555" r="4" fill="#94a3b8"/>
+            <text x="645" y="506" fill="#fbcfe8" font-size="10" font-weight="bold">فاز ۲ ← G35</text>
+
+            <!-- PHASE 3 (BOT): ZMPT3 OUT (944,625) -> R6 -> Node (850,541) -> G34 (553,541) ; Node -> R7 -> GND(735,695) -->
+            <path d="M 944 625 L 875 625 L 875 595" fill="none" stroke="#a855f7" stroke-width="2.5"/>
+            <rect x="863" y="545" width="24" height="50" rx="4" fill="#581c87" stroke="#e9d5ff" stroke-width="2"/>
+            <text x="875" y="567" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R6</text>
+            <text x="875" y="581" text-anchor="middle" fill="#e9d5ff" font-size="8.5" font-weight="bold">4.7kΩ</text>
+            <path d="M 875 545 L 875 541 L 553 541" fill="none" stroke="#a855f7" stroke-width="3"/>
+            <circle cx="850" cy="541" r="5" fill="#a855f7" stroke="#fff"/>
+            <!-- R7 to GND -->
+            <path d="M 850 541 L 850 695 L 802 695" fill="none" stroke="#a855f7" stroke-width="2"/>
+            <rect x="752" y="684" width="50" height="22" rx="4" fill="#581c87" stroke="#e9d5ff" stroke-width="2"/>
+            <text x="777" y="699" text-anchor="middle" fill="#fff" font-size="9" font-weight="bold">R7 4.7k</text>
+            <path d="M 752 695 L 735 695" fill="none" stroke="#94a3b8" stroke-width="2"/>
+            <circle cx="735" cy="695" r="4" fill="#94a3b8"/>
+            <text x="645" y="535" fill="#e9d5ff" font-size="10" font-weight="bold">فاز ۳ ← G34</text>
+          </g>
+
+          <!-- Legend box -->
+          <rect x="25" y="210" width="245" height="275" rx="10" fill="#0f172a" stroke="#334155"/>
+          <text x="147" y="236" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="bold">خلاصه ۸ عدد مقاومت 4.7kΩ</text>
+          <text x="255" y="264" text-anchor="end" fill="#fde047" font-size="11">R1: بین G27 و 3V3 (پول‌آپ دما)</text>
+          <text x="255" y="292" text-anchor="end" fill="#fed7aa" font-size="11">R2: خروجی سنسور ۱ به G32</text>
+          <text x="255" y="316" text-anchor="end" fill="#fed7aa" font-size="11">R3: پایه G32 به GND (تقسیم ۱:۲)</text>
+          <text x="255" y="344" text-anchor="end" fill="#fbcfe8" font-size="11">R4: خروجی سنسور ۲ به G35</text>
+          <text x="255" y="368" text-anchor="end" fill="#fbcfe8" font-size="11">R5: پایه G35 به GND (تقسیم ۱:۲)</text>
+          <text x="255" y="396" text-anchor="end" fill="#e9d5ff" font-size="11">R6: خروجی سنسور ۳ به G34</text>
+          <text x="255" y="420" text-anchor="end" fill="#e9d5ff" font-size="11">R7: پایه G34 به GND (تقسیم ۱:۲)</text>
+          <text x="255" y="448" text-anchor="end" fill="#86efac" font-size="11">R8: بین G26 و GND (ایمنی رله)</text>
+          <text x="147" y="473" text-anchor="middle" fill="#94a3b8" font-size="10">※ در حالت تک‌فاز R4..R7 لازم نیست</text>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TAB 2: AC POWER WIRING (1/2/3 PHASE) ==================== -->
+  <div id="tab2" class="panel">
+    <div class="card">
+      <h2>⚡ سیم‌کشی برق قدرت (سه‌فاز، دوفاز، تک‌فاز + کنتاکتور و رله)</h2>
+
+      <div class="alert alert-danger">
+        <b>⚠️ هشدار ایمنی حیاتی (برق ۲۲۰ و ۳۸۰ ولت):</b><br>
+        ۱. ماژول‌های <b>ZMPT101B</b> برای حداکثر <b>۲۵۰ ولت AC</b> طراحی شده‌اند. در برق سه‌فاز و دوفاز، <b>هرگز دو فاز مختلف (۳۸۰ ولت) را به L و N یک ماژول وصل نکنید!</b> هر ماژول حتماً باید بین <b>یک فاز (L1 یا L2 یا L3) و نول (N)</b> (~۲۲۰ ولت) بسته شود.<br>
+        ۲. رله آبی روی برد (<b>JQC3F-05VDC-C</b>) فقط ۱ تیغه ۱۰ آمپر دارد و <b>توان تحمل ماینر (~۱۴ تا ۱۶ آمپر هر دستگاه) یا برق سه‌فاز را ندارد!</b> برای ماینرها و حالت ۲ یا ۳ فاز، این رله باید <b>فرمان بوبین کنتاکتور (A1 / A2)</b> را بدهد و برق اصلی ماینرها از تیغه‌های قدرت کنتاکتور عبور کند.<br>
+        ۳. سنسورهای ولتاژ (L/N) را حتماً <b>قبل از کنتاکتور (سمت برق شهر)</b> و با یک <b>فیوز مینیاتوری ۱ یا ۲ آمپر</b> ببندید تا حتی هنگام قطع بودن کنتاکتور هم ولتاژ برق شهر رصد شود.
+      </div>
+
+      <div class="filter-bar">
+        <span style="font-size:13px; color:#94a3b8;">انتخاب نوع انشعاب برق:</span>
+        <button class="filter-btn active" onclick="showAcMode('ac3', this)">🏭 سه‌فاز + کنتاکتور (پیشنهادی ماینرها)</button>
+        <button class="filter-btn" onclick="showAcMode('ac2', this)">🔌 دوفاز + کنتاکتور</button>
+        <button class="filter-btn" onclick="showAcMode('ac1c', this)">⚡ تک‌فاز پرمصرف + کنتاکتور (ماینر تک‌فاز)</button>
+        <button class="filter-btn" onclick="showAcMode('ac1d', this)">💡 تک‌فاز سبک مستقیم (زیر ۵ آمپر - بدون ماینر)</button>
+      </div>
+
+      <div class="svg-wrap">
+        <svg viewBox="0 0 1160 560" width="1160" height="560" xmlns="http://www.w3.org/2000/svg" style="direction:ltr; font-family: Tahoma, Arial, sans-serif;">
+          <rect x="0" y="0" width="1160" height="560" fill="#070d19"/>
+
+          <!-- MAINS INPUT BLOCK -->
+          <rect x="25" y="40" width="190" height="470" rx="10" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+          <text x="120" y="72" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="bold">ورودی برق شهر</text>
+          <text x="120" y="92" text-anchor="middle" fill="#94a3b8" font-size="11">(قبل از کنتاکتور)</text>
+
+          <circle cx="195" cy="145" r="9" fill="#ef4444" stroke="#fff"/><text x="175" y="150" text-anchor="end" fill="#fca5a5" font-size="13" font-weight="bold">فاز ۱ (L1 / R)</text>
+          <g class="ac-line ac-l2">
+            <circle cx="195" cy="235" r="9" fill="#ec4899" stroke="#fff"/><text x="175" y="240" text-anchor="end" fill="#fbcfe8" font-size="13" font-weight="bold">فاز ۲ (L2 / S)</text>
+          </g>
+          <g class="ac-line ac-l3">
+            <circle cx="195" cy="325" r="9" fill="#a855f7" stroke="#fff"/><text x="175" y="330" text-anchor="end" fill="#e9d5ff" font-size="13" font-weight="bold">فاز ۳ (L3 / T)</text>
+          </g>
+          <circle cx="195" cy="445" r="9" fill="#3b82f6" stroke="#fff"/><text x="175" y="450" text-anchor="end" fill="#93c5fd" font-size="13" font-weight="bold">نول مشترک (N)</text>
+
+          <!-- VOLTAGE SENSORS MONITOR BLOCK -->
+          <rect x="330" y="35" width="275" height="255" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+          <text x="467" y="60" text-anchor="middle" fill="#38bdf8" font-size="13" font-weight="bold">۳ ماژول اندازه‌گیری ولتاژ (ZMPT101B)</text>
+          <text x="467" y="78" text-anchor="middle" fill="#94a3b8" font-size="10">اندازه‌گیری هم‌زمان فاز به نول (~220V)</text>
+
+          <!-- Sensor 1 -->
+          <rect x="350" y="92" width="230" height="48" rx="6" fill="#172554" stroke="#f97316"/>
+          <text x="465" y="112" text-anchor="middle" fill="#fed7aa" font-size="11.5" font-weight="bold">سنسور ۱ (به G32): L ← L1 | N ← N</text>
+          <text x="465" y="130" text-anchor="middle" fill="#94a3b8" font-size="10">در تک‌فاز، دوفاز و سه‌فاز فعال است</text>
+
+          <!-- Sensor 2 -->
+          <g class="ac-line ac-l2">
+            <rect x="350" y="152" width="230" height="48" rx="6" fill="#172554" stroke="#ec4899"/>
+            <text x="465" y="172" text-anchor="middle" fill="#fbcfe8" font-size="11.5" font-weight="bold">سنسور ۲ (به G35): L ← L2 | N ← N</text>
+            <text x="465" y="190" text-anchor="middle" fill="#94a3b8" font-size="10">در دوفاز و سه‌فاز فعال است</text>
+          </g>
+
+          <!-- Sensor 3 -->
+          <g class="ac-line ac-l3">
+            <rect x="350" y="212" width="230" height="48" rx="6" fill="#172554" stroke="#a855f7"/>
+            <text x="465" y="232" text-anchor="middle" fill="#e9d5ff" font-size="11.5" font-weight="bold">سنسور ۳ (به G34): L ← L3 | N ← N</text>
+            <text x="465" y="250" text-anchor="middle" fill="#94a3b8" font-size="10">در سه‌فاز فعال است</text>
+          </g>
+
+          <!-- RELAY ON ESP32 BOARD -->
+          <rect x="330" y="330" width="275" height="105" rx="10" fill="#0f2942" stroke="#22c55e" stroke-width="2"/>
+          <text x="467" y="355" text-anchor="middle" fill="#86efac" font-size="13" font-weight="bold">رله روی برد (JQC3F-05VDC-C)</text>
+          <circle cx="385" cy="395" r="10" fill="#fde047" stroke="#fff"/><text x="385" y="422" text-anchor="middle" fill="#fde047" font-size="11" font-weight="bold">COM</text>
+          <circle cx="465" cy="395" r="10" fill="#22c55e" stroke="#fff"/><text x="465" y="422" text-anchor="middle" fill="#86efac" font-size="11" font-weight="bold">NO (باز در استراحت)</text>
+          <circle cx="545" cy="395" r="10" fill="#475569" stroke="#94a3b8"/><text x="545" y="422" text-anchor="middle" fill="#94a3b8" font-size="11">NC (آزاد)</text>
+
+          <!-- CONTACTOR MODE BLOCK -->
+          <g id="blk-contactor">
+            <rect x="690" y="55" width="245" height="455" rx="12" fill="#1e293b" stroke="#eab308" stroke-width="2.5"/>
+            <text x="812" y="84" text-anchor="middle" fill="#fde047" font-size="14" font-weight="bold">کنتاکتور قدرت (۳ پل / ۴۰ یا ۶۳ آمپر)</text>
+            <text x="812" y="104" text-anchor="middle" fill="#cbd5e1" font-size="11">بوبین 220V AC (فرمان از رله برد)</text>
+
+            <rect x="712" y="120" width="200" height="225" rx="8" fill="#0f172a" stroke="#475569"/>
+            <text x="812" y="142" text-anchor="middle" fill="#94a3b8" font-size="11">تیغه‌های قدرت اصلی (ورودی ← خروجی)</text>
+
+            <circle cx="735" cy="165" r="7" fill="#ef4444"/><text x="748" y="169" fill="#fca5a5" font-size="11" font-weight="bold">L1</text>
+            <line x1="775" y1="165" x2="855" y2="165" stroke="#ef4444" stroke-width="3" stroke-dasharray="6,4"/>
+            <circle cx="890" cy="165" r="7" fill="#ef4444"/><text x="875" y="169" text-anchor="end" fill="#fca5a5" font-size="11" font-weight="bold">T1</text>
+
+            <g class="ac-line ac-l2">
+              <circle cx="735" cy="235" r="7" fill="#ec4899"/><text x="748" y="239" fill="#fbcfe8" font-size="11" font-weight="bold">L2</text>
+              <line x1="775" y1="235" x2="855" y2="235" stroke="#ec4899" stroke-width="3" stroke-dasharray="6,4"/>
+              <circle cx="890" cy="235" r="7" fill="#ec4899"/><text x="875" y="239" text-anchor="end" fill="#fbcfe8" font-size="11" font-weight="bold">T2</text>
+            </g>
+
+            <g class="ac-line ac-l3">
+              <circle cx="735" cy="305" r="7" fill="#a855f7"/><text x="748" y="309" fill="#e9d5ff" font-size="11" font-weight="bold">L3</text>
+              <line x1="775" y1="305" x2="855" y2="305" stroke="#a855f7" stroke-width="3" stroke-dasharray="6,4"/>
+              <circle cx="890" cy="305" r="7" fill="#a855f7"/><text x="875" y="309" text-anchor="end" fill="#e9d5ff" font-size="11" font-weight="bold">T3</text>
+            </g>
+
+            <rect x="712" y="365" width="200" height="125" rx="8" fill="#172554" stroke="#22c55e"/>
+            <text x="812" y="388" text-anchor="middle" fill="#86efac" font-size="12" font-weight="bold">پایه‌های بوبین کنتاکتور (220V)</text>
+            <circle cx="745" cy="422" r="8" fill="#22c55e" stroke="#fff"/><text x="760" y="427" fill="#86efac" font-size="12" font-weight="bold">A1 (از NO رله)</text>
+            <circle cx="745" cy="462" r="8" fill="#3b82f6" stroke="#fff"/><text x="760" y="467" fill="#93c5fd" font-size="12" font-weight="bold">A2 (به نول N)</text>
+          </g>
+
+          <!-- LOAD / MINERS BLOCK -->
+          <rect x="995" y="95" width="145" height="390" rx="10" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+          <text x="1067" y="135" text-anchor="middle" fill="#86efac" font-size="13.5" font-weight="bold">سایلنت باکس</text>
+          <text x="1067" y="155" text-anchor="middle" fill="#86efac" font-size="12.5" font-weight="bold">و ماینرها / فن‌ها</text>
+          <text x="1067" y="210" text-anchor="middle" fill="#cbd5e1" font-size="11">تغذیه خروجی</text>
+          <text x="1067" y="230" text-anchor="middle" fill="#cbd5e1" font-size="11">ایمن و کنترل‌شده</text>
+          <text x="1067" y="340" text-anchor="middle" fill="#93c5fd" font-size="11">نول ماینرها مستقیم</text>
+          <text x="1067" y="358" text-anchor="middle" fill="#93c5fd" font-size="11">از شینه نول (N)</text>
+
+          <!-- AC WIRING LINES -->
+          <!-- L1 -->
+          <path d="M 204 145 L 265 145 L 265 116 L 350 116" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+          <path d="M 265 145 L 265 395 L 375 395" fill="none" stroke="#ef4444" stroke-width="2.5"/>
+          <path id="w-l1-cont" d="M 265 145 L 265 25 L 650 25 L 650 165 L 728 165" fill="none" stroke="#ef4444" stroke-width="3.5"/>
+          <!-- L2 -->
+          <g class="ac-line ac-l2">
+            <path d="M 204 235 L 285 235 L 285 176 L 350 176" fill="none" stroke="#ec4899" stroke-width="2.5"/>
+            <path d="M 285 235 L 728 235" fill="none" stroke="#ec4899" stroke-width="3.5"/>
+          </g>
+          <!-- L3 -->
+          <g class="ac-line ac-l3">
+            <path d="M 204 325 L 302 325 L 302 236 L 350 236" fill="none" stroke="#a855f7" stroke-width="2.5"/>
+            <path d="M 302 325 L 665 325 L 665 305 L 728 305" fill="none" stroke="#a855f7" stroke-width="3.5"/>
+          </g>
+          <!-- Neutral N connected cleanly to all 3 voltage sensors + A2 + Load -->
+          <path d="M 204 445 L 315 445 L 315 530 L 1067 530 L 1067 485" fill="none" stroke="#3b82f6" stroke-width="3"/>
+          <path d="M 315 445 L 315 274 L 592 274 L 592 116 L 580 116" fill="none" stroke="#3b82f6" stroke-width="2"/>
+          <path class="ac-line ac-l2" d="M 592 176 L 580 176" fill="none" stroke="#3b82f6" stroke-width="2"/>
+          <path class="ac-line ac-l3" d="M 592 236 L 580 236" fill="none" stroke="#3b82f6" stroke-width="2"/>
+          <path id="w-n-a2" d="M 650 530 L 650 462 L 737 462" fill="none" stroke="#3b82f6" stroke-width="2.5"/>
+
+          <!-- Relay NO -> Contactor A1 -->
+          <path id="w-no-a1" d="M 475 395 L 615 395 L 615 422 L 737 422" fill="none" stroke="#22c55e" stroke-width="3"/>
+          <!-- Direct 1-phase light load bypass -->
+          <path id="w-direct-load" d="M 475 395 L 630 395 L 630 165 L 995 165" fill="none" stroke="#22c55e" stroke-width="3.5" style="display:none;"/>
+
+          <!-- Contactor T1/T2/T3 to Miners -->
+          <g id="w-cont-out">
+            <line x1="897" y1="165" x2="995" y2="165" stroke="#ef4444" stroke-width="3.5"/>
+            <line class="ac-line ac-l2" x1="897" y1="235" x2="995" y2="235" stroke="#ec4899" stroke-width="3.5"/>
+            <line class="ac-line ac-l3" x1="897" y1="305" x2="995" y2="305" stroke="#a855f7" stroke-width="3.5"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TAB 3: PINOUT & RESISTORS TABLE ==================== -->
+  <div id="tab3" class="panel">
+    <div class="card">
+      <h2>📋 جدول کامل اتصالات پین به پین + لیست مقاومت‌های 4.7kΩ</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>قطعه / ماژول</th>
+            <th>پایه ماژول</th>
+            <th>مقاومت واسط (منحصراً 4.7kΩ)</th>
+            <th>پایه روی ESP32 (38 پین)</th>
+            <th>توضیح فنی و دلیل انتخاب</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>منبع تغذیه 5V 2A</td>
+            <td><span class="badge b-red">+5V</span> و <span class="badge b-blk">GND</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>V5</b> و <b>GND</b></td>
+            <td>تغذیه اصلی برد ESP32، رله و هر ۳ ماژول ولتاژ (حداقل ۲ آمپر)</td>
+          </tr>
+          <tr>
+            <td rowspan="3"><b>سنسور دما DS18B20</b></td>
+            <td><span class="badge b-red">سیم قرمز (VCC)</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>3V3</b></td>
+            <td>تغذیه ۳.۳ ولت تمیز برای سنسور دما</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-blk">سیم مشکی (GND)</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>GND</b></td>
+            <td>منفی مشترک</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-yel">سیم زرد (DATA)</span></td>
+            <td><b>R1 = 4.7kΩ</b> بین <b>G27</b> و <b>3V3</b></td>
+            <td><b>G27</b></td>
+            <td>مقاومت پول‌آپ الزامی پروتکل OneWire</td>
+          </tr>
+          <tr>
+            <td rowspan="3"><b>ماژول رله 5V</b><br>(JQC3F-05VDC-C)</td>
+            <td><span class="badge b-red">VCC</span></td>
+            <td>بدون مقاومت</td>
+            <td>ریل <b>+5V (V5)</b></td>
+            <td>سیم‌پیچ رله ۵ ولتی است و نباید به 3V3 وصل شود</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-blk">GND</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>GND</b></td>
+            <td>منفی مشترک</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-grn">IN</span></td>
+            <td><b>R8 = 4.7kΩ</b> بین <b>G26</b> و <b>GND</b></td>
+            <td><b>G26</b></td>
+            <td>جلوگیری از وصل لحظه‌ای رله هنگام روشن شدن/ریبوت (برای رله Active-HIGH)</td>
+          </tr>
+          <tr>
+            <td rowspan="2"><b>ولتاژ فاز ۱</b><br>(ZMPT101B #1)</td>
+            <td><span class="badge b-red">VCC</span> / <span class="badge b-blk">GND</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>V5 (+5V)</b> / <b>GND</b></td>
+            <td>تغذیه ۵ ولتی ماژول LM358 تا موج سینوسی دقیق بماند</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-org">OUT</span></td>
+            <td><b>R2 (4.7kΩ)</b> سری + <b>R3 (4.7kΩ)</b> به GND</td>
+            <td><b>G32</b> (ADC1_CH4)</td>
+            <td>تقسیم ولتاژ ۱ به ۲ (ولتاژ DC وسط از 2.5V به 1.25V و حداکثر پیک به زیر 2.5V می‌رسد)</td>
+          </tr>
+          <tr>
+            <td rowspan="2"><b>ولتاژ فاز ۲</b><br>(ZMPT101B #2)</td>
+            <td><span class="badge b-red">VCC</span> / <span class="badge b-blk">GND</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>V5 (+5V)</b> / <b>GND</b></td>
+            <td>در حالت تک‌فاز بدون استفاده می‌ماند</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-pur">OUT</span></td>
+            <td><b>R4 (4.7kΩ)</b> سری + <b>R5 (4.7kΩ)</b> به GND</td>
+            <td><b>G35</b> (ADC1_CH7)</td>
+            <td>تقسیم ولتاژ ۱ به ۲ ایمن برای پایه ورودی خالص ADC1</td>
+          </tr>
+          <tr>
+            <td rowspan="2"><b>ولتاژ فاز ۳</b><br>(ZMPT101B #3)</td>
+            <td><span class="badge b-red">VCC</span> / <span class="badge b-blk">GND</span></td>
+            <td>بدون مقاومت</td>
+            <td><b>V5 (+5V)</b> / <b>GND</b></td>
+            <td>در حالت تک‌فاز و دوفاز بدون استفاده می‌ماند</td>
+          </tr>
+          <tr>
+            <td><span class="badge b-blu">OUT</span></td>
+            <td><b>R6 (4.7kΩ)</b> سری + <b>R7 (4.7kΩ)</b> به GND</td>
+            <td><b>G34</b> (ADC1_CH6)</td>
+            <td>تقسیم ولتاژ ۱ به ۲ ایمن برای پایه ورودی خالص ADC1</td>
+          </tr>
+          <tr>
+            <td><b>پایه‌های رزرو و داخلی</b></td>
+            <td>LED وضعیت و دکمه</td>
+            <td>داخلی روی برد</td>
+            <td><b>G2</b> (LED آبی) و <b>G0</b> (BOOT)</td>
+            <td>نیاز به سیم‌کشی ندارد؛ برای کدهای چشمک LED و ریست هات‌اسپات استفاده می‌شوند</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="alert alert-ok" style="margin-top:14px;">
+        <b>✅ جمع کل مقاومت‌های مورد نیاز:</b> دقیقاً <b>۸ عدد مقاومت 4.7kΩ</b> (در حالت سه‌فاز)، <b>۶ عدد</b> (در حالت دوفاز)، و <b>۴ عدد</b> (در حالت تک‌فاز) — هیچ مقاومت دیگری با مقدار متفاوت نیاز نیست!
+        <br><b>❌ پایه‌های ممنوعه ESP32 (اصلاً به چیزی وصل نکنید):</b> <span class="ltr">CLK, SD0, SD1, CMD, SD2, SD3</span> (متصل به حافظه فلش داخلی)، <span class="ltr">G12</span> (استرپینگ ولتاژ فلش) و <span class="ltr">TXD / RXD</span> (برای آپلود و دیباگ USB آزاد بمانند).
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TAB 4: PRE-POWER SAFETY CHECKLIST ==================== -->
+  <div id="tab4" class="panel">
+    <div class="card">
+      <h2>🛡 ۵ تست حیاتی قبل از وصل کردن به برق ۲۲۰ ولت شهر</h2>
+      <div class="grid-2">
+        <div class="step-box">
+          <h3>۱. تست قطبیت ماژول رله (۵ ثانیه)</h3>
+          <p>ماژول‌های آبی KY-019 هم به صورت <b>Active-HIGH</b> و هم <b>Active-LOW</b> در بازار هستند. قبل از لحیم کردن مقاومت R8:<br>
+          • فقط پایه‌های <b>VCC</b> (به ۵ ولت) و <b>GND</b> (به منفی) را وصل کنید.<br>
+          • با یک تکه سیم، پایه <b>IN</b> را لحظه‌ای به <b>+5V</b> بزنید؛ اگر چراغ سبز روشن شد و رله تق صدا داد ← رله شما <b>Active-HIGH</b> است (مقاومت R8 را بین G26 و GND ببندید).<br>
+          • اگر با اتصال <b>IN</b> به <b>GND</b> روشن شد ← Active-LOW است (قبل از کدنویسی به من اطلاع دهید تا دستور دقیقش را بدهم و R8 را نبندید).</p>
+        </div>
+        <div class="step-box">
+          <h3>۲. تست پایه‌های COM و NO رله با مولتی‌متر</h3>
+          <p>در حالی که برد کاملاً بی‌برق است، مولتی‌متر را روی حالت <b>بوق (تست اتصال کوتاه)</b> بگذارید:<br>
+          • پراب را به پایه <b>وسط ترمینال (COM)</b> و دو پایه کناری بزنید.<br>
+          • پایه‌ای که <b>بوق می‌زند = NC</b> (به آن سیم نزنید!).<br>
+          • پایه‌ای که <b>بوق نمی‌زند = NO</b> (فقط <b>COM</b> و <b>NO</b> را در مدار فرمان کنتاکتور ببندید تا در زمان خاموشی برق یا ریبوت، کنتاکتور حتماً قطع باشد).</p>
+        </div>
+        <div class="step-box">
+          <h3>۳. تست تقسیم‌کننده ولتاژ 4.7k + 4.7k قبل از وصل سیم به ESP32</h3>
+          <p>مهم‌ترین تست ایمنی برای نسوختن ورودی‌های ESP32:<br>
+          • ابتدا بردهای ZMPT101B را به <b>5V و GND</b> وصل کنید (در حالی که هنوز به G32/G35/G34 لحیم نشده‌اند یا ESP32 روی سوکت نیست و برق ۲۲۰V هم قطع است).<br>
+          • ولتاژ نقطه وسط بین دو مقاومت 4.7kΩ (محل اتصال به G32/G35/G34) را با مولتی‌متر نسبت به GND اندازه بگیرید.<br>
+          • باید عددی حدود <b>1.20V تا 1.30V DC</b> ببینید! اگر 2.5V بود یعنی مقاومت پایینی (R3/R5/R7) به GND لحیم نشده است!</p>
+        </div>
+        <div class="step-box">
+          <h3>۴. تنظیم اولیه پتانسیومتر آبی (W104) روی ماژول‌های ZMPT101B</h3>
+          <p>پتانسیومتر آبی رنگ روی هر ماژول دامنه موج سینوسی را تنظیم می‌کند:<br>
+          • هنگام راه‌اندازی کد در مرحله بعد، ما یک صفحه <b>کالیبراسیون زنده</b> می‌سازیم که دامنه پیک تا پیک (Peak-to-Peak) را لحظه‌ای نشان می‌دهد.<br>
+          • پیچ آبی را طوری تنظیم می‌کنیم که موج خروجی برش (Clipping) نخورد و عدد ولتاژ کاملاً منطبق بر مولتی‌متر واقعی باشد.<br>
+          • فعلاً پیچ‌ها را دست نزنید یا در حالت وسط بگذارید.</p>
+        </div>
+        <div class="step-box">
+          <h3>۵. ایزولاسیون برد سوراخ‌دار (ایمنی جان و دستگاه)</h3>
+          <p>به عکس برد سوراخ‌دار خودتان دقت کنید: ماژول‌های ZMPT101B و رله در لبه برد قرار دارند و پشت آن‌ها لحیم‌های <b>۲۲۰ ولت</b> وجود دارد.<br>
+          • حتماً زیر کل برد سوراخ‌دار یک صفحه پلاستیکی عایق (تفلون/طلق ضخیم/پایه اسپیسر پلاستیکی) بگذارید تا به بدنه فلزی باکس نخورد.<br>
+          • سیم‌های ۲۲۰ ولت (L/N) را از لبه بیرونی ماژول‌ها وارد کنید و از کنار سیم‌های ضعیف ۵ ولت و آنتن ESP32 عبور ندهید.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  function openTab(tabId, btn) {
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById(tabId).classList.add('active');
+    btn.classList.add('active');
+  }
+
+  function filterWires(group, btn) {
+    document.querySelectorAll('#tab1 .filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const groups = document.querySelectorAll('.wg');
+    groups.forEach(g => {
+      g.classList.remove('wire-dim', 'wire-on');
+      if (group === 'all') {
+        g.classList.add('wire-on');
+      } else {
+        if (g.classList.contains('wg-' + group)) g.classList.add('wire-on');
+        else g.classList.add('wire-dim');
+      }
+    });
+  }
+
+  function showAcMode(mode, btn) {
+    document.querySelectorAll('#tab2 .filter-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    const l2 = document.querySelectorAll('.ac-l2');
+    const l3 = document.querySelectorAll('.ac-l3');
+    const contactor = document.getElementById('blk-contactor');
+    const wContOut = document.getElementById('w-cont-out');
+    const wNoA1 = document.getElementById('w-no-a1');
+    const wNA2 = document.getElementById('w-n-a2');
+    const wL1Cont = document.getElementById('w-l1-cont');
+    const wDirect = document.getElementById('w-direct-load');
+
+    l2.forEach(el => el.style.display = (mode === 'ac3' || mode === 'ac2') ? '' : 'none');
+    l3.forEach(el => el.style.display = (mode === 'ac3') ? '' : 'none');
+
+    if (mode === 'ac1d') {
+      contactor.style.display = 'none';
+      wContOut.style.display = 'none';
+      wNoA1.style.display = 'none';
+      wNA2.style.display = 'none';
+      wL1Cont.style.display = 'none';
+      wDirect.style.display = '';
+    } else {
+      contactor.style.display = '';
+      wContOut.style.display = '';
+      wNoA1.style.display = '';
+      wNA2.style.display = '';
+      wL1Cont.style.display = '';
+      wDirect.style.display = 'none';
+    }
+  }
+</script>
+</body>
+</html>

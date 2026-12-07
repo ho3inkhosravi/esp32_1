@@ -1,0 +1,2447 @@
+#include <ESP8266WiFi.h>
+#include <WiFiClientSecure.h>
+#include <DNSServer.h>
+#include <ESP8266WebServer.h>
+#include <WiFiManager.h>
+#include <EEPROM.h>
+#include <Ticker.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern "C" {
+  #include "user_interface.h"
+}
+
+// ============================================================
+// تنظیمات سخت‌افزاری (سازگار با ESP-01 و ESP-01S + رله V1.0)
+// ============================================================
+#define RELAY_PIN     0     // GPIO0: رله (روی برد V1.0 پس از حذف R2 و پول‌آپ 4.7k به 3.3V)
+#define RELAY_ON      HIGH  // اگر ماژول رله شما Active-LOW است مقدار LOW بگذارید
+#define RELAY_OFF     LOW   // اگر ماژول رله شما Active-LOW است مقدار HIGH بگذارید
+#define LED_PIN_01S   2     // GPIO2: LED آبی روی ماژول ESP-01S (Active-LOW)
+#define LED_PIN_01    1     // GPIO1 (TX): LED آبی روی ماژول ESP-01 (Active-LOW)
+#define ONE_WIRE_BUS  3     // GPIO3 (RX): پایه دیتای سنسور DS18B20 (با پول‌آپ 4.7k به 3.3V)
+
+#define BALE_HOST     "tapi.bale.ai"
+#define BALE_PORT     443
+#define DRD_MAGIC     0x44524432
+
+// ============================================================
+// شناسه‌های منو و حالت دریافت عدد دلخواه (شخصی‌سازی کامل)
+// ============================================================
+#define MENU_MAIN     0
+#define MENU_POWER    1
+#define MENU_TEMP     2
+#define MENU_CALIB    3
+#define MENU_TIMING   4
+#define MENU_HELP     5
+#define MENU_INPUT    6
+
+#define INPUT_NONE           0
+#define INPUT_TEMP_LIMIT     1
+#define INPUT_TEMP_OFFSET    2
+#define INPUT_READ_SEC       3
+#define INPUT_REPORT_SEC     4
+#define INPUT_REPORT_MIN     5
+#define INPUT_STRIKES        6
+#define INPUT_POWER_DELAY    7
+#define INPUT_OFFLINE_CUT    8
+
+// ============================================================
+// الگوهای جامع چراغ اعلان آبی (هر حالت الگوی کاملاً متمایز دارد)
+// ============================================================
+#define LED_PORTAL         0  // چشمک خیلی تند مداوم: هات‌اسپات تنظیمات (silentsho) باز است
+#define LED_WIFI_ERR       1  // ۳ چشمک سریع پشت‌سرهم: وای‌فای مودم قطع است
+#define LED_NO_TOKEN       2  // ۴ چشمک سریع پشت‌سرهم: توکن ربات بله ثبت نشده
+#define LED_BALE_ERR       3  // ۲ چشمک سریع پشت‌سرهم: وای‌فای وصل است ولی اینترنت/بله قطع یا توکن اشتباه است
+#define LED_THERMAL_LOCK   4  // چشمک متناوب مساوی (۰.۵ث روشن / ۰.۵ث خاموش): قفل حرارتی فعال است
+#define LED_NO_OWNER       5  // دوتایی نرم (روشن-روشن، مکث): آماده ثبت مالک (در بله /start بفرستید)
+#define LED_DELAY_WAIT     6  // شمارش معکوس منظم (هر ۰.۴ث یک پالس): در انتظار اتمام تاخیر وصل رله
+#define LED_SENSOR_ERR     7  // ۱ بلند + ۱ کوتاه: سنسور دمای DS18B20 قطع یا خراب است
+#define LED_OK_RELAY_ON    8  // روشن ممتد با تپش کوتاه خاموشی هر ۲ث: همه چیز سالم و رله روشن ⚡
+#define LED_OK_RELAY_OFF   9  // تک‌چشمک کوتاه منظم هر ۲ث: همه‌چیز سالم و رله خاموش ⛔
+
+// ============================================================
+// اشیای سراسری پایدار (جلوگیری از قطعه‌قطعه شدن RAM)
+// ============================================================
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+DeviceAddress tempSensorAddr;
+bool hasTempSensorAddr = false;
+
+Ticker ledTicker;
+
+BearSSL::WiFiClientSecure tlsClient;
+BearSSL::Session tlsSession;
+
+// بافرهای استاتیک با سایز ثابت (بدون مصرف و تخریب Heap)
+static char g_txBuf[2600];
+static char g_rxBuf[2560];
+static char g_hdrBuf[320];
+static char g_lineBuf[256];
+static char g_pathBuf[160];
+static char g_normBuf[256];
+
+char chipID[12] = "";
+char baleToken[84] = "";
+char ownerChatId[32] = "";
+
+// وضعیت چراغ اعلان سخت‌افزاری
+volatile uint8_t g_ledMode = LED_WIFI_ERR;
+volatile uint8_t g_ledStep = 0;
+volatile bool g_inConfigPortal = false;
+volatile bool g_ledActivityPulse = false;
+
+// وضعیت رله و سیاست اتصال شبکه
+bool relayState = false;
+bool savedRelayBeforeBoot = false;
+byte powerMode = 0;                 // 0: همیشه خاموش | 1: همیشه روشن | 2: حافظه‌دار
+uint16_t powerOnDelaySec = 0;       // تاخیر وصل پس از برقراری ارتباط شبکه/بله (ثانیه)
+uint32_t offlineCutSec = 0;         // قطع خودکار در قطعی طولانی شبکه/بله (0 = خاموش)
+
+bool mflnConfigured = false;
+bool botVerifiedOnline = false;     // تا وقتی true نشود، رله در استارتاپ روشن نمی‌شود!
+bool startupPowerApplied = false;
+bool startupDelayPending = false;
+unsigned long startupPowerOnAtMs = 0;
+bool offlineCutTriggered = false;
+
+// تنظیمات دماسنج و حفاظت حرارتی
+int16_t tempLimitDeci = 700;        // سقف قطع دما بر حسب دهم درجه (700 = 70.0 °C)
+bool tempProtEnabled = true;
+bool thermalLockout = false;
+int16_t tempOffsetDeci = 0;         // کالیبراسیون بر حسب دهم درجه (-300 تا +300)
+uint16_t tempReadIntervalSec = 2;   // سرعت خواندن سنسور (1 تا 3600 ثانیه)
+uint32_t tempReportIntervalSec = 0; // فاصله گزارش خودکار بر حسب ثانیه (0 = خاموش، 1 تا 86400)
+uint8_t overheatStrikesLimit = 3;   // تعداد تایید متوالی داغی قبل از قفل حرارتی (1 تا 30)
+
+// وضعیت لحظه‌ای دما
+float rawTemp = 0.0f;
+float currentTemp = 0.0f;
+bool sensorValid = false;
+uint8_t overheatStrikeCount = 0;
+uint8_t sensorErrorCount = 0;
+bool sensorErrorAlertSent = false;
+
+unsigned long lastTempStartMs = 0;
+unsigned long tempConvStartMs = 0;
+bool tempConvActive = false;
+
+unsigned long lastAutoReportMs = 0;
+unsigned long autoReportBackoffUntil = 0;
+
+// وضعیت ارتباط بله و شبکه
+int64_t lastUpdateId = 0;
+unsigned long lastBotCheckMs = 0;
+unsigned long botLastOkMs = 0;
+int lastBaleHttpCode = 0;
+int consecutiveBotErrors = 0;
+
+bool wasWifiConnected = true;
+unsigned long wifiDisconnectMs = 0;
+unsigned long lastWifiRetryMs = 0;
+unsigned long wifiReadyAtMs = 0;
+bool shouldSaveConfig = false;
+
+// وضعیت ورود عدد دلخواه توسط کاربر
+uint8_t pendingInputMode = INPUT_NONE;
+uint8_t pendingReturnMenu = MENU_MAIN;
+unsigned long pendingInputAtMs = 0;
+
+// حافظه RTC برای تشخیص ۲ بار زدن دکمه ریست سخت‌افزاری
+struct {
+  uint32_t magic;
+  uint32_t flag;
+} rtcMem;
+
+// ============================================================
+// کیبوردها در حافظه Flash (PROGMEM) برای مصرف صفر از RAM
+// ============================================================
+static const char KB_MAIN[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"🟢 روشن کردن\"},{\"text\":\"🔴 خاموش کردن\"}],"
+  "[{\"text\":\"📊 استعلام وضعیت\"},{\"text\":\"🌡 تنظیمات دما\"}],"
+  "[{\"text\":\"⚙️ تنظیم حالت برق\"},{\"text\":\"📶 تغییر وای‌فای\"}],"
+  "[{\"text\":\"📖 راهنما و آموزش\"},{\"text\":\"🔄 ریبوت دستگاه\"}],"
+  "[{\"text\":\"💡 راهنمای چراغ LED\"},{\"text\":\"⚠️ ریست کارخانه\"}]],\"resize_keyboard\":true}";
+
+static const char KB_POWER[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"🔒 همیشه خاموش\"},{\"text\":\"⚡ همیشه روشن\"}],"
+  "[{\"text\":\"💾 حافظه‌دار\"},{\"text\":\"⏳ تاخیر وصل (دلخواه)\"}],"
+  "[{\"text\":\"📡 قطع در قطعی شبکه (دلخواه)\"}],"
+  "[{\"text\":\"🔙 بازگشت به منوی اصلی\"}]],\"resize_keyboard\":true}";
+
+static const char KB_TEMP[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"🔥 60 درجه\"},{\"text\":\"🔥 65 درجه\"},{\"text\":\"🔥 70 درجه\"}],"
+  "[{\"text\":\"🔥 75 درجه\"},{\"text\":\"🔥 80 درجه\"},{\"text\":\"✏️ دمای قطع دلخواه\"}],"
+  "[{\"text\":\"🎯 کالیبراسیون دما\"},{\"text\":\"⏱ زمان سنجش و گزارش\"}],"
+  "[{\"text\":\"🛡 حساسیت قطع داغی\"},{\"text\":\"❌ غیرفعال کردن قطع دما\"}],"
+  "[{\"text\":\"🔙 بازگشت به منوی اصلی\"}]],\"resize_keyboard\":true}";
+
+static const char KB_CALIB[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"➕ 1 درجه\"},{\"text\":\"➖ 1 درجه\"}],"
+  "[{\"text\":\"➕ 0.5 درجه\"},{\"text\":\"➖ 0.5 درجه\"}],"
+  "[{\"text\":\"✏️ آفست دلخواه\"},{\"text\":\"🔄 صفر کردن کالیبراسیون\"}],"
+  "[{\"text\":\"🔙 بازگشت به منوی دما\"}]],\"resize_keyboard\":true}";
+
+static const char KB_TIMING[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"⏱ خواندن هر 1ث\"},{\"text\":\"⏱ هر 2ث\"},{\"text\":\"⏱ هر 5ث\"}],"
+  "[{\"text\":\"✏️ سرعت خواندن دلخواه (ثانیه)\"}],"
+  "[{\"text\":\"📩 گزارش هر 1ث\"},{\"text\":\"📩 هر 5ث\"},{\"text\":\"📩 هر 30ث\"}],"
+  "[{\"text\":\"📩 گزارش هر 1د\"},{\"text\":\"📩 هر 5د\"},{\"text\":\"📩 هر 15د\"}],"
+  "[{\"text\":\"✏️ گزارش دلخواه (ثانیه)\"},{\"text\":\"✏️ گزارش دلخواه (دقیقه)\"}],"
+  "[{\"text\":\"🔕 قطع گزارش خودکار\"},{\"text\":\"🔙 بازگشت به منوی دما\"}]],\"resize_keyboard\":true}";
+
+static const char KB_HELP[] PROGMEM =
+  "{\"keyboard\":["
+  "[{\"text\":\"📘 آموزش کار با ربات\"},{\"text\":\"💡 راهنمای چراغ LED\"}],"
+  "[{\"text\":\"🔙 بازگشت به منوی اصلی\"}]],\"resize_keyboard\":true}";
+
+static const char KB_INPUT[] PROGMEM =
+  "{\"keyboard\":[[{\"text\":\"❌ انصراف و بازگشت\"}]],\"resize_keyboard\":true}";
+
+// پیش‌اعلان توابع دارای مقدار پیش‌فرض
+bool sendBaleMessage(const char* chatId, const char* text, uint8_t menuType = MENU_MAIN, bool includeKeyboard = true);
+
+// ============================================================
+// موتور سخت‌افزاری تایمر چراغ اعلان (مستقل از تاخیرهای شبکه!)
+// هر تیک = 50 میلی‌ثانیه | سیکل کامل = 40 تیک (۲.۰ ثانیه)
+// ============================================================
+void setStatusLed(bool on) {
+  digitalWrite(LED_PIN_01S, on ? LOW : HIGH);
+  digitalWrite(LED_PIN_01, on ? LOW : HIGH);
+}
+
+void syncLedMode() {
+  uint8_t nextMode;
+  bool badTokenHttp = (lastBaleHttpCode == 401 || lastBaleHttpCode == 403 || lastBaleHttpCode == 404);
+  bool baleLost = !botVerifiedOnline || badTokenHttp || (consecutiveBotErrors >= 3);
+
+  if (g_inConfigPortal) {
+    nextMode = LED_PORTAL;
+  } else if (WiFi.status() != WL_CONNECTED) {
+    nextMode = LED_WIFI_ERR;
+  } else if (baleToken[0] == '\0') {
+    nextMode = LED_NO_TOKEN;
+  } else if (baleLost) {
+    nextMode = LED_BALE_ERR;
+  } else if (thermalLockout) {
+    nextMode = LED_THERMAL_LOCK;
+  } else if (ownerChatId[0] == '\0') {
+    nextMode = LED_NO_OWNER;
+  } else if (startupDelayPending) {
+    nextMode = LED_DELAY_WAIT;
+  } else if (!sensorValid && sensorErrorCount >= 5) {
+    nextMode = LED_SENSOR_ERR;
+  } else if (relayState) {
+    nextMode = LED_OK_RELAY_ON;
+  } else {
+    nextMode = LED_OK_RELAY_OFF;
+  }
+
+  if (nextMode != g_ledMode) {
+    g_ledMode = nextMode;
+    g_ledStep = 0;
+  }
+}
+
+void onLedTicker() {
+  uint8_t step = g_ledStep;
+  g_ledStep = (uint8_t)((step + 1) % 40); // چرخه ۲ ثانیه‌ای (۴۰ × ۵۰ms)
+
+  bool on = false;
+  switch (g_ledMode) {
+    case LED_PORTAL:
+      on = ((step % 4) < 2);
+      break;
+
+    case LED_WIFI_ERR:
+      on = (step < 2) || (step >= 4 && step < 6) || (step >= 8 && step < 10);
+      break;
+
+    case LED_NO_TOKEN:
+      on = (step < 2) || (step >= 4 && step < 6) || (step >= 8 && step < 10) || (step >= 12 && step < 14);
+      break;
+
+    case LED_BALE_ERR:
+      on = (step < 2) || (step >= 4 && step < 6);
+      break;
+
+    case LED_THERMAL_LOCK:
+      on = ((step % 20) < 10);
+      break;
+
+    case LED_NO_OWNER:
+      on = (step < 4) || (step >= 7 && step < 11);
+      break;
+
+    case LED_DELAY_WAIT:
+      on = ((step % 8) < 3);
+      break;
+
+    case LED_SENSOR_ERR:
+      on = (step < 10) || (step >= 14 && step < 17);
+      break;
+
+    case LED_OK_RELAY_ON:
+      if (g_ledActivityPulse) {
+        g_ledActivityPulse = false;
+        on = false;
+      } else {
+        on = (step < 36);
+      }
+      break;
+
+    case LED_OK_RELAY_OFF:
+    default:
+      if (g_ledActivityPulse) {
+        g_ledActivityPulse = false;
+        on = true;
+      } else {
+        on = (step < 3);
+      }
+      break;
+  }
+
+  setStatusLed(on);
+}
+
+const char* getLedModeDesc(uint8_t m) {
+  switch (m) {
+    case LED_PORTAL:       return "⚡ چشمک خیلی تند (حالت هات‌اسپات)";
+    case LED_WIFI_ERR:     return "📶 ۳ چشمک سریع (قطع وای‌فای)";
+    case LED_NO_TOKEN:     return "🔑 ۴ چشمک سریع (توکن وارد نشده)";
+    case LED_BALE_ERR:     return "🌐 ۲ چشمک سریع (خطای اینترنت/بله)";
+    case LED_THERMAL_LOCK: return "🔥 چشمک مساوی ۰.۵ث (قفل حرارتی)";
+    case LED_NO_OWNER:     return "👤 دوتایی نرم (منتظر /start مالک)";
+    case LED_DELAY_WAIT:   return "⏳ ضربان منظم (شمارش تاخیر وصل)";
+    case LED_SENSOR_ERR:   return "🌡 ۱ بلند + ۱ کوتاه (خطای سنسور دما)";
+    case LED_OK_RELAY_ON:  return "🟢 روشن ممتد با تپش (آنلاین + رله روشن)";
+    default:               return "🔵 تک‌چشمک کوتاه هر ۲ث (آنلاین + رله خاموش)";
+  }
+}
+
+void onPortalStart(WiFiManager* wm) {
+  (void)wm;
+  g_inConfigPortal = true;
+  syncLedMode();
+}
+
+// ============================================================
+// توابع کمکی پایه و فرمت‌دهی بدون مصرف Heap
+// ============================================================
+void clearDrdFlag() {
+  rtcMem.magic = 0;
+  rtcMem.flag = 0;
+  ESP.rtcUserMemoryWrite(64, (uint32_t*)&rtcMem, sizeof(rtcMem));
+}
+
+void safeRestart() {
+  clearDrdFlag();
+  tlsClient.stop();
+  delay(100);
+  ESP.restart();
+}
+
+void saveConfigCallback() {
+  shouldSaveConfig = true;
+}
+
+bool containsIgnoreCase(const char* hay, const char* needle) {
+  if (!hay || !needle || !*needle) return false;
+  size_t nlen = strlen(needle);
+  for (; *hay; hay++) {
+    size_t k = 0;
+    while (k < nlen && hay[k] &&
+           tolower((unsigned char)hay[k]) == tolower((unsigned char)needle[k])) {
+      k++;
+    }
+    if (k == nlen) return true;
+  }
+  return false;
+}
+
+void formatDeci(int32_t deci, char* out, size_t cap, bool showPlus) {
+  bool neg = (deci < 0);
+  int32_t absVal = neg ? -deci : deci;
+  const char* sign = neg ? "-" : (showPlus ? "+" : "");
+  snprintf_P(out, cap, PSTR("%s%ld.%ld"), sign, (long)(absVal / 10), (long)(absVal % 10));
+}
+
+void formatFloat1(float val, char* out, size_t cap, bool showPlus) {
+  int32_t deci = (int32_t)lroundf(val * 10.0f);
+  formatDeci(deci, out, cap, showPlus);
+}
+
+void int64ToStr(int64_t val, char* out, size_t outSize) {
+  if (outSize < 2) {
+    if (outSize == 1) out[0] = '\0';
+    return;
+  }
+  char tmp[24];
+  int idx = 0;
+  bool neg = (val < 0);
+  uint64_t u = neg ? (uint64_t)(-(val + 1)) + 1ULL : (uint64_t)val;
+  if (u == 0) {
+    tmp[idx++] = '0';
+  } else {
+    while (u > 0 && idx < 22) {
+      tmp[idx++] = (char)('0' + (u % 10));
+      u /= 10;
+    }
+  }
+  size_t pos = 0;
+  if (neg && pos < outSize - 1) out[pos++] = '-';
+  while (idx > 0 && pos < outSize - 1) {
+    out[pos++] = tmp[--idx];
+  }
+  out[pos] = '\0';
+}
+
+int64_t strToInt64(const char* s) {
+  if (!s) return 0;
+  while (*s == ' ' || *s == '\t') s++;
+  bool neg = false;
+  if (*s == '-') { neg = true; s++; }
+  else if (*s == '+') { s++; }
+  uint64_t val = 0;
+  while (*s >= '0' && *s <= '9') {
+    val = val * 10ULL + (uint64_t)(*s - '0');
+    s++;
+  }
+  return neg ? -(int64_t)val : (int64_t)val;
+}
+
+void formatUptime(unsigned long ms, char* out, size_t cap) {
+  unsigned long totalSec = ms / 1000UL;
+  unsigned long days = totalSec / 86400UL;
+  unsigned long hours = (totalSec % 86400UL) / 3600UL;
+  unsigned long mins = (totalSec % 3600UL) / 60UL;
+  unsigned long secs = totalSec % 60UL;
+
+  if (days > 0) {
+    snprintf_P(out, cap, PSTR("%lu روز و %lu ساعت و %lu دقیقه"), days, hours, mins);
+  } else if (hours > 0) {
+    snprintf_P(out, cap, PSTR("%lu ساعت و %lu دقیقه"), hours, mins);
+  } else if (mins > 0) {
+    snprintf_P(out, cap, PSTR("%lu دقیقه و %lu ثانیه"), mins, secs);
+  } else {
+    snprintf_P(out, cap, PSTR("%lu ثانیه"), secs);
+  }
+}
+
+void formatDurationSec(uint32_t sec, char* out, size_t cap, bool withEvery) {
+  if (sec == 0) {
+    snprintf_P(out, cap, PSTR("خاموش"));
+    return;
+  }
+  const char* pfx = withEvery ? "هر " : "";
+  if (sec < 60) {
+    snprintf_P(out, cap, PSTR("%s%lu ثانیه"), pfx, (unsigned long)sec);
+  } else if (sec % 60 == 0) {
+    snprintf_P(out, cap, PSTR("%s%lu دقیقه"), pfx, (unsigned long)(sec / 60));
+  } else {
+    snprintf_P(out, cap, PSTR("%s%lu دقیقه و %lu ثانیه"), pfx, (unsigned long)(sec / 60), (unsigned long)(sec % 60));
+  }
+}
+
+// تبدیل اعداد فارسی/عربی به انگلیسی و نرمال‌سازی جداکننده‌های اعشار و علامت منفی
+void normalizePersianText(const char* src, char* dst, size_t dstCap) {
+  size_t i = 0, j = 0;
+  while (src[i] != '\0' && j < dstCap - 1) {
+    uint8_t c = (uint8_t)src[i];
+    uint8_t c1 = (uint8_t)src[i + 1];
+    // اعداد فارسی: UTF-8 0xDB 0xB0..0xB9
+    if (c == 0xDB && c1 >= 0xB0 && c1 <= 0xB9) {
+      dst[j++] = (char)('0' + (c1 - 0xB0));
+      i += 2;
+    }
+    // اعداد عربی: UTF-8 0xD9 0xA0..0xA9
+    else if (c == 0xD9 && c1 >= 0xA0 && c1 <= 0xA9) {
+      dst[j++] = (char)('0' + (c1 - 0xA0));
+      i += 2;
+    }
+    // ممیز عربی/فارسی ٫ (0xD9 0xAB)
+    else if (c == 0xD9 && c1 == 0xAB) {
+      dst[j++] = '.';
+      i += 2;
+    }
+    // ویرگول فارسی ، (0xD8 0x8C) وقتی بین اعداد باشد
+    else if (c == 0xD8 && c1 == 0x8C && j > 0 && isdigit((unsigned char)dst[j - 1])) {
+      dst[j++] = '.';
+      i += 2;
+    }
+    // علامت منفی یونیکد − (0xE2 0x88 0x92)
+    else if (c == 0xE2 && c1 == 0x88 && (uint8_t)src[i + 2] == 0x92) {
+      dst[j++] = '-';
+      i += 3;
+    }
+    // اسلش یا کامای انگلیسی جای اعشار وقتی بین اعداد باشد
+    else if ((c == '/' || c == ',') && j > 0 && isdigit((unsigned char)dst[j - 1]) && src[i + 1] != '\0') {
+      dst[j++] = '.';
+      i++;
+    }
+    else {
+      dst[j++] = src[i++];
+    }
+  }
+  dst[j] = '\0';
+}
+
+bool parseSignedFloat(const char* s, float* outVal) {
+  normalizePersianText(s, g_normBuf, sizeof(g_normBuf));
+  const char* p = g_normBuf;
+  while (*p) {
+    if (isdigit((unsigned char)*p) ||
+        ((*p == '-' || *p == '+') && (isdigit((unsigned char)p[1]) || (p[1] == '.' && isdigit((unsigned char)p[2]))))) {
+      char* endPtr = NULL;
+      float v = strtof(p, &endPtr);
+      if (endPtr != p) {
+        *outVal = v;
+        return true;
+      }
+    }
+    p++;
+  }
+  return false;
+}
+
+bool parseUnsignedLong(const char* s, uint32_t* outVal) {
+  normalizePersianText(s, g_normBuf, sizeof(g_normBuf));
+  const char* p = g_normBuf;
+  while (*p && !isdigit((unsigned char)*p)) {
+    if (*p == '-') return false;
+    p++;
+  }
+  if (!*p) return false;
+  char* endPtr = NULL;
+  unsigned long v = strtoul(p, &endPtr, 10);
+  if (endPtr == p) return false;
+  *outVal = (uint32_t)v;
+  return true;
+}
+
+// ============================================================
+// ذخیره و بازیابی تنظیمات در EEPROM (سازگار با نسخه قبلی)
+// ============================================================
+void writeEepromU16(int addr, uint16_t val) {
+  EEPROM.write(addr, (byte)(val & 0xFF));
+  EEPROM.write(addr + 1, (byte)((val >> 8) & 0xFF));
+}
+
+uint16_t readEepromU16(int addr) {
+  return (uint16_t)EEPROM.read(addr) | ((uint16_t)EEPROM.read(addr + 1) << 8);
+}
+
+void writeEepromU32(int addr, uint32_t val) {
+  EEPROM.write(addr, (byte)(val & 0xFF));
+  EEPROM.write(addr + 1, (byte)((val >> 8) & 0xFF));
+  EEPROM.write(addr + 2, (byte)((val >> 16) & 0xFF));
+  EEPROM.write(addr + 3, (byte)((val >> 24) & 0xFF));
+}
+
+uint32_t readEepromU32(int addr) {
+  return ((uint32_t)EEPROM.read(addr)) |
+         ((uint32_t)EEPROM.read(addr + 1) << 8) |
+         ((uint32_t)EEPROM.read(addr + 2) << 16) |
+         ((uint32_t)EEPROM.read(addr + 3) << 24);
+}
+
+void saveBaleToken(const char* token) {
+  size_t len = strlen(token);
+  if (len > 79) len = 79;
+  EEPROM.write(20, (byte)len);
+  for (size_t i = 0; i < len; i++) EEPROM.write(21 + (int)i, (byte)token[i]);
+  EEPROM.commit();
+}
+
+void loadBaleToken() {
+  byte len = EEPROM.read(20);
+  if (len == 0 || len > 79 || len == 0xFF) {
+    baleToken[0] = '\0';
+    return;
+  }
+  for (byte i = 0; i < len; i++) baleToken[i] = (char)EEPROM.read(21 + i);
+  baleToken[len] = '\0';
+}
+
+void saveOwnerChatId(const char* id) {
+  size_t len = strlen(id);
+  if (len > 29) len = 29;
+  EEPROM.write(110, (byte)len);
+  for (size_t i = 0; i < len; i++) EEPROM.write(111 + (int)i, (byte)id[i]);
+  EEPROM.commit();
+}
+
+void loadOwnerChatId() {
+  byte len = EEPROM.read(110);
+  if (len == 0 || len > 29 || len == 0xFF) {
+    ownerChatId[0] = '\0';
+    return;
+  }
+  for (byte i = 0; i < len; i++) ownerChatId[i] = (char)EEPROM.read(111 + i);
+  ownerChatId[len] = '\0';
+}
+
+void savePowerSettings() {
+  EEPROM.write(10, powerMode);
+  EEPROM.write(11, relayState ? 1 : 0);
+  writeEepromU16(160, powerOnDelaySec);
+  writeEepromU32(162, offlineCutSec);
+  EEPROM.commit();
+}
+
+void saveThermalSettings() {
+  EEPROM.write(12, thermalLockout ? 1 : 0);
+  int16_t legacyTemp = tempLimitDeci / 10;
+  if (legacyTemp < 25) legacyTemp = 25;
+  if (legacyTemp > 110) legacyTemp = 110;
+  EEPROM.write(13, (byte)legacyTemp);
+  EEPROM.write(14, tempProtEnabled ? 1 : 0);
+  EEPROM.write(15, 0x54);
+  writeEepromU16(151, (uint16_t)tempLimitDeci);
+  EEPROM.write(159, overheatStrikesLimit);
+  EEPROM.commit();
+}
+
+void saveAdvancedTempSettings() {
+  writeEepromU16(16, (uint16_t)tempOffsetDeci);
+  EEPROM.write(18, (byte)(tempReadIntervalSec <= 255 ? tempReadIntervalSec : 255));
+  EEPROM.write(19, (byte)((tempReportIntervalSec / 60UL) <= 240 ? (tempReportIntervalSec / 60UL) : 0));
+  EEPROM.write(105, 0x56);
+  writeEepromU16(153, tempReadIntervalSec);
+  writeEepromU32(155, tempReportIntervalSec);
+  EEPROM.commit();
+}
+
+void setRelay(bool state) {
+  relayState = state;
+  digitalWrite(RELAY_PIN, relayState ? RELAY_ON : RELAY_OFF);
+  EEPROM.write(11, relayState ? 1 : 0);
+  EEPROM.commit();
+  syncLedMode();
+}
+
+void factoryReset() {
+  setRelay(false);
+  for (int i = 0; i < 256; i++) EEPROM.write(i, 0);
+  EEPROM.commit();
+
+  WiFiManager wm;
+  wm.resetSettings();
+
+  ledTicker.detach();
+  for (int i = 0; i < 6; i++) {
+    setStatusLed((i % 2) == 0);
+    delay(150);
+  }
+  setStatusLed(false);
+  safeRestart();
+}
+
+// ============================================================
+// موتور ارتباط HTTPS پایدار با Keep-Alive، MFLN و TLS Session
+// ============================================================
+void ensureTlsBufferConfig() {
+  if (mflnConfigured || WiFi.status() != WL_CONNECTED) return;
+  mflnConfigured = true;
+  ESP.wdtFeed();
+  if (tlsClient.probeMaxFragmentLength(BALE_HOST, BALE_PORT, 4096)) {
+    tlsClient.setBufferSizes(4096, 1024);
+  } else {
+    tlsClient.setBufferSizes(16384, 1024);
+  }
+  tlsClient.stop();
+}
+
+bool tlsReadLine(char* buf, size_t cap, unsigned long timeoutMs) {
+  size_t idx = 0;
+  unsigned long start = millis();
+  bool gotAny = false;
+
+  while (millis() - start < timeoutMs) {
+    if (tlsClient.available() > 0) {
+      int c = tlsClient.read();
+      if (c < 0) continue;
+      gotAny = true;
+      if (c == '\n') {
+        if (idx > 0 && buf[idx - 1] == '\r') idx--;
+        buf[idx] = '\0';
+        return true;
+      }
+      if (idx < cap - 1) {
+        buf[idx++] = (char)c;
+      }
+    } else {
+      if (!tlsClient.connected()) {
+        buf[idx] = '\0';
+        return gotAny;
+      }
+      ESP.wdtFeed();
+      delay(1);
+    }
+  }
+  buf[idx] = '\0';
+  return false;
+}
+
+bool tlsReadExactBytes(size_t totalBytes, char* outBuf, size_t outCap, size_t* outIdx, unsigned long timeoutMs) {
+  size_t remaining = totalBytes;
+  unsigned long start = millis();
+
+  while (remaining > 0 && (millis() - start < timeoutMs)) {
+    int avail = tlsClient.available();
+    if (avail > 0) {
+      uint8_t tmp[128];
+      size_t toRead = remaining < sizeof(tmp) ? remaining : sizeof(tmp);
+      if ((size_t)avail < toRead) toRead = (size_t)avail;
+      int r = tlsClient.read(tmp, toRead);
+      if (r > 0) {
+        for (int i = 0; i < r; i++) {
+          if (outBuf && *outIdx < outCap - 1) {
+            outBuf[(*outIdx)++] = (char)tmp[i];
+          }
+        }
+        remaining -= (size_t)r;
+        start = millis();
+      }
+    } else {
+      if (!tlsClient.connected()) break;
+      ESP.wdtFeed();
+      delay(1);
+    }
+  }
+  return (remaining == 0);
+}
+
+bool baleHttpRequest(const char* method, const char* path, const char* body, int bodyLen,
+                     char* respBuf, size_t respCap, int* outHttpCode) {
+  *outHttpCode = 0;
+  if (respBuf && respCap > 0) respBuf[0] = '\0';
+
+  if (WiFi.status() != WL_CONNECTED || baleToken[0] == '\0') return false;
+  if (ESP.getFreeHeap() < 4500) return false;
+
+  ensureTlsBufferConfig();
+
+  for (int attempt = 0; attempt < 2; attempt++) {
+    ESP.wdtFeed();
+    yield();
+
+    bool wasReused = tlsClient.connected();
+    if (!wasReused) {
+      tlsClient.stop();
+      if (!tlsClient.connect(BALE_HOST, BALE_PORT)) {
+        tlsClient.stop();
+        *outHttpCode = -1;
+        return false;
+      }
+    }
+
+    while (tlsClient.available() > 0) {
+      tlsClient.read();
+      yield();
+    }
+
+    int hdrLen = 0;
+    if (body && bodyLen > 0) {
+      hdrLen = snprintf_P(g_hdrBuf, sizeof(g_hdrBuf),
+        PSTR("%s %s HTTP/1.1\r\nHost: " BALE_HOST "\r\nConnection: keep-alive\r\n"
+             "Content-Type: application/json; charset=utf-8\r\nContent-Length: %d\r\n\r\n"),
+        method, path, bodyLen);
+    } else {
+      hdrLen = snprintf_P(g_hdrBuf, sizeof(g_hdrBuf),
+        PSTR("%s %s HTTP/1.1\r\nHost: " BALE_HOST "\r\nConnection: keep-alive\r\n\r\n"),
+        method, path);
+    }
+
+    if (hdrLen <= 0 || hdrLen >= (int)sizeof(g_hdrBuf)) {
+      tlsClient.stop();
+      *outHttpCode = -3;
+      return false;
+    }
+
+    size_t sentHdr = tlsClient.write((const uint8_t*)g_hdrBuf, (size_t)hdrLen);
+    bool writeOk = (sentHdr == (size_t)hdrLen);
+    if (writeOk && body && bodyLen > 0) {
+      size_t sentBody = tlsClient.write((const uint8_t*)body, (size_t)bodyLen);
+      writeOk = (sentBody == (size_t)bodyLen);
+    }
+
+    if (!writeOk) {
+      tlsClient.stop();
+      if (wasReused && attempt == 0) continue;
+      *outHttpCode = -2;
+      return false;
+    }
+
+    if (!tlsReadLine(g_lineBuf, sizeof(g_lineBuf), 6500) || g_lineBuf[0] == '\0') {
+      tlsClient.stop();
+      if (wasReused && attempt == 0) continue;
+      *outHttpCode = -2;
+      return false;
+    }
+
+    int statusCode = 0;
+    const char* sp = strchr(g_lineBuf, ' ');
+    if (sp) statusCode = atoi(sp + 1);
+    *outHttpCode = statusCode;
+
+    long contentLength = -1;
+    bool isChunked = false;
+    bool serverClose = false;
+
+    bool hdrOk = false;
+    while (true) {
+      if (!tlsReadLine(g_lineBuf, sizeof(g_lineBuf), 4000)) break;
+      if (g_lineBuf[0] == '\0') {
+        hdrOk = true;
+        break;
+      }
+      if (strncasecmp_P(g_lineBuf, PSTR("Content-Length:"), 15) == 0) {
+        contentLength = atol(g_lineBuf + 15);
+      } else if (strncasecmp_P(g_lineBuf, PSTR("Transfer-Encoding:"), 18) == 0) {
+        if (containsIgnoreCase(g_lineBuf + 18, "chunked")) isChunked = true;
+      } else if (strncasecmp_P(g_lineBuf, PSTR("Connection:"), 11) == 0) {
+        if (containsIgnoreCase(g_lineBuf + 11, "close")) serverClose = true;
+      }
+      ESP.wdtFeed();
+      yield();
+    }
+
+    if (!hdrOk) {
+      tlsClient.stop();
+      if (wasReused && attempt == 0) continue;
+      return (statusCode > 0);
+    }
+
+    size_t outIdx = 0;
+    bool bodyOk = true;
+
+    if (isChunked) {
+      while (true) {
+        if (!tlsReadLine(g_lineBuf, sizeof(g_lineBuf), 4000)) {
+          bodyOk = false;
+          break;
+        }
+        if (g_lineBuf[0] == '\0') continue;
+        long chunkLen = strtol(g_lineBuf, NULL, 16);
+        if (chunkLen <= 0) {
+          while (tlsReadLine(g_lineBuf, sizeof(g_lineBuf), 1500) && g_lineBuf[0] != '\0') {}
+          break;
+        }
+        if (!tlsReadExactBytes((size_t)chunkLen, respBuf, respCap, &outIdx, 4500)) {
+          bodyOk = false;
+          break;
+        }
+        tlsReadLine(g_lineBuf, sizeof(g_lineBuf), 1500);
+      }
+    } else if (contentLength > 0) {
+      bodyOk = tlsReadExactBytes((size_t)contentLength, respBuf, respCap, &outIdx, 4500);
+    } else if (contentLength < 0 && statusCode != 204 && statusCode != 304) {
+      unsigned long start = millis();
+      while (millis() - start < 3000) {
+        if (tlsClient.available() > 0) {
+          int c = tlsClient.read();
+          if (c >= 0 && respBuf && outIdx < respCap - 1) {
+            respBuf[outIdx++] = (char)c;
+          }
+          start = millis();
+        } else {
+          if (!tlsClient.connected()) break;
+          ESP.wdtFeed();
+          delay(1);
+        }
+      }
+      serverClose = true;
+    }
+
+    if (respBuf && respCap > 0) respBuf[outIdx] = '\0';
+    if (serverClose || !bodyOk) tlsClient.stop();
+
+    return (statusCode > 0);
+  }
+  return false;
+}
+
+// ============================================================
+// ساخت و ارسال پیام به ربات بله (بدون String و بدون تخریب RAM)
+// ============================================================
+size_t appendEscapedJson(char* dst, size_t pos, size_t cap, const char* text) {
+  while (*text && pos < cap - 6) {
+    uint8_t c = (uint8_t)*text++;
+    if (c == '\\') {
+      dst[pos++] = '\\'; dst[pos++] = '\\';
+    } else if (c == '"') {
+      dst[pos++] = '\\'; dst[pos++] = '"';
+    } else if (c == '\n') {
+      dst[pos++] = '\\'; dst[pos++] = 'n';
+    } else if (c == '\r') {
+      // حذف
+    } else if (c == '\t') {
+      dst[pos++] = ' ';
+    } else if (c >= 0x20) {
+      dst[pos++] = (char)c;
+    }
+  }
+  return pos;
+}
+
+const char* getKeyboardProgmem(uint8_t menuType) {
+  switch (menuType) {
+    case MENU_POWER:  return KB_POWER;
+    case MENU_TEMP:   return KB_TEMP;
+    case MENU_CALIB:  return KB_CALIB;
+    case MENU_TIMING: return KB_TIMING;
+    case MENU_HELP:   return KB_HELP;
+    case MENU_INPUT:  return KB_INPUT;
+    default:          return KB_MAIN;
+  }
+}
+
+bool sendBaleMessage(const char* chatId, const char* text, uint8_t menuType, bool includeKeyboard) {
+  if (WiFi.status() != WL_CONNECTED || baleToken[0] == '\0' || chatId[0] == '\0') return false;
+  if (ESP.getFreeHeap() < 5000) return false;
+
+  snprintf_P(g_pathBuf, sizeof(g_pathBuf), PSTR("/bot%s/sendMessage"), baleToken);
+
+  size_t pos = 0;
+  int n = snprintf_P(g_txBuf, sizeof(g_txBuf), PSTR("{\"chat_id\":%s,\"text\":\""), chatId);
+  if (n <= 0) return false;
+  pos = (size_t)n;
+
+  pos = appendEscapedJson(g_txBuf, pos, sizeof(g_txBuf) - (includeKeyboard ? 620 : 16), text);
+
+  if (includeKeyboard) {
+    if (pos + 18 < sizeof(g_txBuf)) {
+      memcpy_P(g_txBuf + pos, PSTR("\",\"reply_markup\":"), 17);
+      pos += 17;
+    }
+    const char* kbP = getKeyboardProgmem(menuType);
+    size_t kbLen = strlen_P(kbP);
+    if (pos + kbLen + 2 < sizeof(g_txBuf)) {
+      memcpy_P(g_txBuf + pos, kbP, kbLen);
+      pos += kbLen;
+    }
+    if (pos + 2 < sizeof(g_txBuf)) {
+      g_txBuf[pos++] = '}';
+    }
+  } else {
+    if (pos + 3 < sizeof(g_txBuf)) {
+      g_txBuf[pos++] = '"';
+      g_txBuf[pos++] = '}';
+    }
+  }
+  g_txBuf[pos] = '\0';
+
+  int code = 0;
+  bool ok = baleHttpRequest("POST", g_pathBuf, g_txBuf, (int)pos, g_rxBuf, 256, &code);
+  lastBaleHttpCode = code;
+
+  if (ok && code == 200) {
+    botVerifiedOnline = true;
+    botLastOkMs = millis();
+    consecutiveBotErrors = 0;
+    syncLedMode();
+    return true;
+  } else if (code == 429) {
+    autoReportBackoffUntil = millis() + 3000UL;
+    botLastOkMs = millis();
+    return false;
+  }
+  syncLedMode();
+  return false;
+}
+
+// ============================================================
+// توابع JSON سبک روی بافر ثابت
+// ============================================================
+const char* findJsonKey(const char* src, const char* key, const char* startPos) {
+  const char* p = startPos ? startPos : src;
+  return strstr(p, key);
+}
+
+bool extractJsonInt64(const char* src, const char* key, const char* startPos, int64_t* outVal) {
+  const char* idx = findJsonKey(src, key, startPos);
+  if (!idx) return false;
+  const char* colon = strchr(idx + strlen(key), ':');
+  if (!colon) return false;
+  const char* p = colon + 1;
+  while (*p == ' ' || *p == '\t') p++;
+  if (!isdigit((unsigned char)*p) && *p != '-') return false;
+  *outVal = strToInt64(p);
+  return true;
+}
+
+bool extractJsonStr(const char* src, const char* key, const char* startPos, char* out, size_t outCap) {
+  out[0] = '\0';
+  const char* idx = findJsonKey(src, key, startPos);
+  if (!idx) return false;
+  const char* colon = strchr(idx + strlen(key), ':');
+  if (!colon) return false;
+  const char* p = colon + 1;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+  if (*p != '"') return false;
+  p++;
+
+  size_t j = 0;
+  bool esc = false;
+  while (*p && j < outCap - 1) {
+    char c = *p++;
+    if (esc) {
+      if (c == 'n') out[j++] = '\n';
+      else if (c == 'r') {}
+      else out[j++] = c;
+      esc = false;
+    } else if (c == '\\') {
+      esc = true;
+    } else if (c == '"') {
+      break;
+    } else {
+      out[j++] = c;
+    }
+  }
+  out[j] = '\0';
+  return true;
+}
+
+// ============================================================
+// مدیریت سنسور DS18B20 (سریع، سازگار با چیپ اصلی و کلون) و برق
+// ============================================================
+float getTempLimitC() {
+  return tempLimitDeci / 10.0f;
+}
+
+float getTempOffsetC() {
+  return tempOffsetDeci / 10.0f;
+}
+
+void initTempSensor() {
+  sensors.begin();
+  hasTempSensorAddr = sensors.getAddress(tempSensorAddr, 0);
+  if (hasTempSensorAddr) {
+    sensors.setResolution(tempSensorAddr, 10);
+  } else {
+    sensors.setResolution(10);
+  }
+  sensors.setWaitForConversion(false);
+}
+
+void refreshSensorSyncIfReady() {
+  float t = hasTempSensorAddr ? sensors.getTempC(tempSensorAddr) : sensors.getTempCByIndex(0);
+  if (t > -50.0f && t < 125.0f && t != 85.0f) {
+    rawTemp = t;
+    currentTemp = rawTemp + getTempOffsetC();
+    sensorValid = true;
+    sensorErrorCount = 0;
+  }
+}
+
+void buildOnlineMessage(const char* reason, char* out, size_t cap) {
+  const char* pModeStr = (powerMode == 0) ? "🔒 همیشه خاموش" :
+                         (powerMode == 1 ? "⚡ همیشه روشن" : "💾 حافظه‌دار");
+  char tempStr[32], numBuf[16];
+  if (sensorValid) {
+    formatFloat1(currentTemp, numBuf, sizeof(numBuf), false);
+    snprintf_P(tempStr, sizeof(tempStr), PSTR("%s °C"), numBuf);
+  } else {
+    snprintf_P(tempStr, sizeof(tempStr), PSTR("قطع / نامعتبر ⚠️"));
+  }
+
+  char limStr[24];
+  if (tempProtEnabled) {
+    formatDeci(tempLimitDeci, numBuf, sizeof(numBuf), false);
+    snprintf_P(limStr, sizeof(limStr), PSTR("%s °C"), numBuf);
+  } else {
+    snprintf_P(limStr, sizeof(limStr), PSTR("غیرفعال"));
+  }
+
+  const char* lockStr = thermalLockout ? "⛔ فعال (قطع در اثر داغی)" : "عادی ✅";
+
+  char delayNote[84] = "";
+  if (startupDelayPending) {
+    snprintf_P(delayNote, sizeof(delayNote), PSTR("\n⏳ تاخیر وصل خودکار: %u ثانیه تا روشن شدن رله"), (unsigned)powerOnDelaySec);
+  }
+
+  snprintf_P(out, cap,
+    PSTR("🔔 اطلاع‌رسانی سایلنت شو:\n"
+         "▫️ رویداد: %s\n"
+         "▫️ وضعیت رله: %s\n"
+         "▫️ وضعیت چراغ برد: %s\n"
+         "▫️ دمای فعلی: %s\n"
+         "▫️ سقف دمای قطع: %s\n"
+         "▫️ قفل حرارتی: %s\n"
+         "▫️ رفتار برق: %s\n"
+         "▫️ سیگنال وای‌فای: %d dBm%s"),
+    reason,
+    relayState ? "روشن ⚡" : "خاموش ⛔",
+    getLedModeDesc(g_ledMode),
+    tempStr,
+    limStr,
+    lockStr,
+    pModeStr,
+    (int)WiFi.RSSI(),
+    delayNote);
+}
+
+void notifyOnline(const char* reason) {
+  if (ownerChatId[0] == '\0' || baleToken[0] == '\0') return;
+  char msg[660];
+  buildOnlineMessage(reason, msg, sizeof(msg));
+  sendBaleMessage(ownerChatId, msg, MENU_MAIN, true);
+}
+
+void finalizeRelayStartupOn() {
+  refreshSensorSyncIfReady();
+  if (tempProtEnabled && sensorValid && currentTemp >= getTempLimitC()) {
+    thermalLockout = true;
+    saveThermalSettings();
+    setRelay(false);
+    if (ownerChatId[0] != '\0') {
+      char curS[16], limS[16], msg[320];
+      formatFloat1(currentTemp, curS, sizeof(curS), false);
+      formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+      snprintf_P(msg, sizeof(msg),
+        PSTR("🚨 هشدار: شبکه وصل شد اما دما (%s °C) از سقف (%s °C) بالاتر است! رله روشن نشد و قفل حرارتی فعال گردید."),
+        curS, limS);
+      sendBaleMessage(ownerChatId, msg, MENU_MAIN, true);
+    }
+    return;
+  }
+  setRelay(true);
+}
+
+// این تابع فقط زمانی فراخوانی می‌شود که اتصال وای‌فای و ربات بله هر دو تایید شده باشند!
+void applyStartupPowerMode(unsigned long now) {
+  if (startupPowerApplied) return;
+  startupPowerApplied = true;
+
+  bool wantOn = false;
+  if (!thermalLockout) {
+    if (powerMode == 1) wantOn = true;
+    else if (powerMode == 2 && savedRelayBeforeBoot) wantOn = true;
+  }
+
+  if (!wantOn) {
+    setRelay(false);
+    return;
+  }
+
+  if (powerOnDelaySec == 0) {
+    finalizeRelayStartupOn();
+  } else {
+    startupDelayPending = true;
+    startupPowerOnAtMs = now + (unsigned long)powerOnDelaySec * 1000UL;
+    syncLedMode();
+  }
+}
+
+// ============================================================
+// همگام‌سازی و دریافت فرمان از ربات بله
+// ============================================================
+void ackBaleUpdate(int64_t nextOffset) {
+  if (WiFi.status() != WL_CONNECTED || baleToken[0] == '\0') return;
+  char idStr[24];
+  int64ToStr(nextOffset, idStr, sizeof(idStr));
+  snprintf_P(g_pathBuf, sizeof(g_pathBuf), PSTR("/bot%s/getUpdates?offset=%s&limit=1&timeout=1"), baleToken, idStr);
+  int code = 0;
+  baleHttpRequest("GET", g_pathBuf, NULL, 0, g_rxBuf, 256, &code);
+}
+
+// تایید فوری اتصال ربات با متد getMe (بدون معطلی در صف پیام‌ها!) + پاکسازی پیام‌های قدیمی
+bool verifyBaleStartup(bool* isNetworkFailure) {
+  *isNetworkFailure = false;
+  if (WiFi.status() != WL_CONNECTED || baleToken[0] == '\0') return false;
+
+  snprintf_P(g_pathBuf, sizeof(g_pathBuf), PSTR("/bot%s/getMe"), baleToken);
+  int code = 0;
+  bool ok = baleHttpRequest("GET", g_pathBuf, NULL, 0, g_rxBuf, sizeof(g_rxBuf), &code);
+  lastBaleHttpCode = code;
+
+  if (!ok || code != 200) {
+    if (!ok || code >= 500) *isNetworkFailure = true;
+    syncLedMode();
+    return false;
+  }
+
+  // اتصال با سرور بله و صحت توکن ۱۰۰٪ تایید شد (حتی اگر صف پیام خالی باشد!)
+  botVerifiedOnline = true;
+  botLastOkMs = millis();
+  consecutiveBotErrors = 0;
+
+  if (ownerChatId[0] != '\0') {
+    snprintf_P(g_pathBuf, sizeof(g_pathBuf), PSTR("/bot%s/getUpdates?offset=-1&limit=1&timeout=1"), baleToken);
+    int uCode = 0;
+    if (baleHttpRequest("GET", g_pathBuf, NULL, 0, g_rxBuf, sizeof(g_rxBuf), &uCode) && uCode == 200) {
+      const char* idxUp = findJsonKey(g_rxBuf, "\"update_id\"", g_rxBuf);
+      if (idxUp) {
+        int64_t upId = 0;
+        if (extractJsonInt64(g_rxBuf, "\"update_id\"", idxUp, &upId) && upId > 0) {
+          lastUpdateId = upId;
+          ackBaleUpdate(lastUpdateId + 1);
+        }
+      }
+    }
+  }
+
+  syncLedMode();
+  return true;
+}
+
+// ============================================================
+// پردازش منوها، راهنمای جامع چراغ LED و شخصی‌سازی تمام تنظیمات
+// ============================================================
+void showLedGuide(const char* chatId, uint8_t menuType) {
+  char guide[2000];
+  snprintf_P(guide, sizeof(guide),
+    PSTR("💡 راهنمای کامل چراغ آبی روی برد (ESP-01 و ESP-01S):\n"
+         "📍 وضعیت فعلی چراغ برد شما: %s\n\n"
+         "🔵 تک‌چشمک کوتاه هر ۲ ثانیه: همه‌چیز سالم و آنلاین است، رله خاموش می‌باشد ⛔\n"
+         "🟢 روشن ممتد با تپش کوتاه هر ۲ ثانیه: همه‌چیز سالم و آنلاین است، رله روشن می‌باشد ⚡\n"
+         "🔥 چشمک متناوب مساوی (۰.۵ث روشن / ۰.۵ث خاموش): قفل حرارتی فعال است (رله به علت داغی قطع شده).\n"
+         "🌡 ۱ چشمک بلند + ۱ چشمک کوتاه: سنسور دمای DS18B20 قطع است یا خطا دارد!\n"
+         "⏳ چشمک منظم سریع (ضربان شمارش): ربات وصل شده و در انتظار پایان تاخیر وصل رله است.\n"
+         "👤 چشمک دوتایی نرم: دستگاه آنلاین است و منتظر ثبت مالک (ارسال /start) می‌باشد.\n"
+         "🌐 ۲ چشمک سریع پیاپی: وای‌فای وصل است، ولی اینترنت مودم یا سرور بله قطع یا توکن اشتباه است.\n"
+         "📶 ۳ چشمک سریع پیاپی: دستگاه به وای‌فای مودم وصل نیست.\n"
+         "🔑 ۴ چشمک سریع پیاپی: توکن ربات در تنظیمات وارد نشده است.\n"
+         "⚡ چشمک خیلی تند مداوم: هات‌اسپات تنظیمات (silentsho) باز است.\n\n"
+         "🔘 دکمه ریست روی برد: ۱ بار فشار = ریست عادی | ۲ بار سریع پشت‌سرهم = باز کردن هات‌اسپات."),
+    getLedModeDesc(g_ledMode));
+  sendBaleMessage(chatId, guide, menuType, true);
+}
+
+void showPowerMenu(const char* chatId, const char* prefixMsg) {
+  const char* cur = (powerMode == 0) ? "🔒 همیشه خاموش" : (powerMode == 1 ? "⚡ همیشه روشن" : "💾 حافظه‌دار");
+  char cutStr[48];
+  formatDurationSec(offlineCutSec, cutStr, sizeof(cutStr), false);
+
+  char msg[600];
+  snprintf_P(msg, sizeof(msg),
+    PSTR("%s%s⚙️ تنظیمات حالت برق و شبکه:\n"
+         "▫️ رفتار فعلی پس از وصل برق: %s\n"
+         "▫️ تاخیر وصل پس از اتصال شبکه/ربات: %u ثانیه\n"
+         "▫️ قطع خودکار در قطعی شبکه: %s\n\n"
+         "🛡 نکته ایمنی: در هر حالتی، تا پیش از برقراری کامل ارتباط با وای‌فای و ربات بله، رله خاموش می‌ماند."),
+    prefixMsg ? prefixMsg : "", prefixMsg ? "\n\n" : "",
+    cur, (unsigned)powerOnDelaySec, cutStr);
+  sendBaleMessage(chatId, msg, MENU_POWER, true);
+}
+
+void showTempMenu(const char* chatId, const char* prefixMsg) {
+  char curT[28], limT[24], offS[16], numBuf[16];
+  if (sensorValid) {
+    formatFloat1(currentTemp, numBuf, sizeof(numBuf), false);
+    snprintf_P(curT, sizeof(curT), PSTR("%s °C"), numBuf);
+  } else {
+    snprintf_P(curT, sizeof(curT), PSTR("نامعتبر ⚠️"));
+  }
+
+  if (tempProtEnabled) {
+    formatDeci(tempLimitDeci, numBuf, sizeof(numBuf), false);
+    snprintf_P(limT, sizeof(limT), PSTR("%s °C"), numBuf);
+  } else {
+    snprintf_P(limT, sizeof(limT), PSTR("غیرفعال"));
+  }
+
+  formatDeci(tempOffsetDeci, offS, sizeof(offS), true);
+  char msg[600];
+  snprintf_P(msg, sizeof(msg),
+    PSTR("%s%s🌡 مدیریت جامع دمای سایلنت باکس:\n"
+         "▫️ دمای فعلی: %s\n"
+         "▫️ سقف قطع خودکار: %s\n"
+         "▫️ آفست کالیبراسیون: %s °C\n"
+         "▫️ حساسیت تایید داغی: %u بار متوالی\n\n"
+         "گزینه مورد نظر را انتخاب کنید یا «✏️ دمای قطع دلخواه» را بزنید:"),
+    prefixMsg ? prefixMsg : "", prefixMsg ? "\n\n" : "",
+    curT, limT, offS, (unsigned)overheatStrikesLimit);
+  sendBaleMessage(chatId, msg, MENU_TEMP, true);
+}
+
+void showCalibMenu(const char* chatId, const char* prefixMsg) {
+  char rawS[24], curS[24], offS[16], numBuf[16];
+  if (sensorValid) {
+    formatFloat1(rawTemp, numBuf, sizeof(numBuf), false);
+    snprintf_P(rawS, sizeof(rawS), PSTR("%s °C"), numBuf);
+    formatFloat1(currentTemp, numBuf, sizeof(numBuf), false);
+    snprintf_P(curS, sizeof(curS), PSTR("%s °C"), numBuf);
+  } else {
+    snprintf_P(rawS, sizeof(rawS), PSTR("نامعتبر"));
+    snprintf_P(curS, sizeof(curS), PSTR("نامعتبر"));
+  }
+  formatDeci(tempOffsetDeci, offS, sizeof(offS), true);
+  char msg[520];
+  snprintf_P(msg, sizeof(msg),
+    PSTR("%s%s🎯 منوی کالیبراسیون دماسنج:\n"
+         "▫️ دمای خام سنسور: %s\n"
+         "▫️ آفست فعلی: %s °C\n"
+         "▫️ دمای نهایی سیستم: %s\n\n"
+         "می‌توانید از دکمه‌های گام یا «✏️ آفست دلخواه» (مثلاً -1.5 یا +2.3) استفاده کنید:"),
+    prefixMsg ? prefixMsg : "", prefixMsg ? "\n\n" : "",
+    rawS, offS, curS);
+  sendBaleMessage(chatId, msg, MENU_CALIB, true);
+}
+
+void showTimingMenu(const char* chatId, const char* prefixMsg) {
+  char repStr[56];
+  formatDurationSec(tempReportIntervalSec, repStr, sizeof(repStr), true);
+
+  char msg[540];
+  snprintf_P(msg, sizeof(msg),
+    PSTR("%s%s⏱ زمان‌بندی سنجش و گزارش وضعیت:\n"
+         "▫️ سرعت خواندن سنسور سخت‌افزاری: هر %u ثانیه\n"
+         "▫️ ارسال گزارش خودکار وضعیت به ربات: %s\n\n"
+         "می‌توانید سرعت خواندن یا فاصله گزارش (بر حسب ثانیه یا دقیقه) را کاملاً دلخواه تنظیم کنید:"),
+    prefixMsg ? prefixMsg : "", prefixMsg ? "\n\n" : "",
+    (unsigned)tempReadIntervalSec, repStr);
+  sendBaleMessage(chatId, msg, MENU_TIMING, true);
+}
+
+void startCustomInput(const char* chatId, uint8_t mode, uint8_t returnMenu, const char* promptText) {
+  pendingInputMode = mode;
+  pendingReturnMenu = returnMenu;
+  pendingInputAtMs = millis();
+  sendBaleMessage(chatId, promptText, MENU_INPUT, true);
+}
+
+bool handleCustomInputValue(const char* chatId, const char* text) {
+  char msg[360], numBuf[16];
+  switch (pendingInputMode) {
+    case INPUT_TEMP_LIMIT: {
+      float v = 0;
+      if (!parseSignedFloat(text, &v) || v < 10.0f || v > 120.0f) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! لطفاً دمای قطع را بین 10 تا 120 درجه وارد کنید (مثلاً 65 یا 62.5):", MENU_INPUT, true);
+        return true;
+      }
+      tempLimitDeci = (int16_t)lroundf(v * 10.0f);
+      tempProtEnabled = true;
+      overheatStrikeCount = 0;
+      saveThermalSettings();
+      pendingInputMode = INPUT_NONE;
+      formatDeci(tempLimitDeci, numBuf, sizeof(numBuf), false);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ سقف دمای قطع خودکار روی [%s °C] شخصی‌سازی و ذخیره شد."), numBuf);
+      showTempMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_TEMP_OFFSET: {
+      float v = 0;
+      if (!parseSignedFloat(text, &v) || v < -30.0f || v > 30.0f) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! لطفاً آفست کالیبراسیون را بین -30 تا +30 وارد کنید (مثلاً -1.5 یا +2.4):", MENU_INPUT, true);
+        return true;
+      }
+      tempOffsetDeci = (int16_t)lroundf(v * 10.0f);
+      saveAdvancedTempSettings();
+      if (sensorValid) currentTemp = rawTemp + getTempOffsetC();
+      pendingInputMode = INPUT_NONE;
+      formatDeci(tempOffsetDeci, numBuf, sizeof(numBuf), true);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ آفست کالیبراسیون روی [%s °C] ذخیره شد."), numBuf);
+      showCalibMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_READ_SEC: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || v < 1 || v > 3600) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! سرعت خواندن سنسور باید بین 1 تا 3600 ثانیه باشد:", MENU_INPUT, true);
+        return true;
+      }
+      tempReadIntervalSec = (uint16_t)v;
+      saveAdvancedTempSettings();
+      pendingInputMode = INPUT_NONE;
+      snprintf_P(msg, sizeof(msg), PSTR("✅ سرعت خواندن سنسور روی هر [%u ثانیه] تنظیم شد."), (unsigned)tempReadIntervalSec);
+      showTimingMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_REPORT_SEC: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || v > 86400UL) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! عدد باید بین 0 (خاموش) تا 86400 ثانیه باشد (مثلاً 1 یا 15):", MENU_INPUT, true);
+        return true;
+      }
+      tempReportIntervalSec = v;
+      lastAutoReportMs = millis();
+      autoReportBackoffUntil = 0;
+      saveAdvancedTempSettings();
+      pendingInputMode = INPUT_NONE;
+      char dStr[56];
+      formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ گزارش خودکار وضعیت تنظیم شد: %s"), dStr);
+      showTimingMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_REPORT_MIN: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || v > 1440UL) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! عدد باید بین 0 (خاموش) تا 1440 دقیقه باشد (مثلاً 3 یا 45):", MENU_INPUT, true);
+        return true;
+      }
+      tempReportIntervalSec = v * 60UL;
+      lastAutoReportMs = millis();
+      autoReportBackoffUntil = 0;
+      saveAdvancedTempSettings();
+      pendingInputMode = INPUT_NONE;
+      char dStr[56];
+      formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ گزارش خودکار وضعیت تنظیم شد: %s"), dStr);
+      showTimingMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_STRIKES: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || v < 1 || v > 30) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! تعداد تایید داغی باید بین 1 تا 30 باشد (مثلاً 1 برای قطع فوری یا 3):", MENU_INPUT, true);
+        return true;
+      }
+      overheatStrikesLimit = (uint8_t)v;
+      overheatStrikeCount = 0;
+      saveThermalSettings();
+      pendingInputMode = INPUT_NONE;
+      snprintf_P(msg, sizeof(msg), PSTR("✅ حساسیت قطع حرارتی روی [%u خواندن متوالی بالای سقف] ذخیره شد."), (unsigned)overheatStrikesLimit);
+      showTempMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_POWER_DELAY: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || v > 3600UL) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! تاخیر وصل پس از اتصال شبکه باید بین 0 تا 3600 ثانیه باشد:", MENU_INPUT, true);
+        return true;
+      }
+      powerOnDelaySec = (uint16_t)v;
+      savePowerSettings();
+      pendingInputMode = INPUT_NONE;
+      snprintf_P(msg, sizeof(msg), PSTR("✅ تاخیر وصل خودکار رله پس از برقراری شبکه/ربات روی [%u ثانیه] ذخیره شد."), (unsigned)powerOnDelaySec);
+      showPowerMenu(chatId, msg);
+      return true;
+    }
+    case INPUT_OFFLINE_CUT: {
+      uint32_t v = 0;
+      if (!parseUnsignedLong(text, &v) || (v != 0 && (v < 10 || v > 86400UL))) {
+        sendBaleMessage(chatId, "⛔ عدد نامعتبر است! عدد 0 (غیرفعال) یا بین 10 تا 86400 ثانیه وارد کنید:", MENU_INPUT, true);
+        return true;
+      }
+      offlineCutSec = v;
+      savePowerSettings();
+      pendingInputMode = INPUT_NONE;
+      if (offlineCutSec == 0) {
+        showPowerMenu(chatId, "✅ قطع خودکار هنگام قطعی اینترنت غیرفعال شد (فقط در زمان روشن شدن منتظر شبکه می‌ماند).");
+      } else {
+        snprintf_P(msg, sizeof(msg), PSTR("✅ ذخیره شد: اگر شبکه/ربات بیش از [%lu ثانیه] قطع شود، رله خودکار قطع می‌گردد."), (unsigned long)offlineCutSec);
+        showPowerMenu(chatId, msg);
+      }
+      return true;
+    }
+    default:
+      pendingInputMode = INPUT_NONE;
+      return false;
+  }
+}
+
+bool hasSub(const char* s, const char* sub) {
+  return strstr(s, sub) != NULL;
+}
+
+void processCommand(const char* senderChatId, char* text) {
+  while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') text++;
+  size_t tlen = strlen(text);
+  while (tlen > 0 && (text[tlen - 1] == ' ' || text[tlen - 1] == '\t' || text[tlen - 1] == '\r' || text[tlen - 1] == '\n')) {
+    text[--tlen] = '\0';
+  }
+  if (tlen == 0) return;
+
+  g_ledActivityPulse = true;
+
+  if (ownerChatId[0] == '\0') {
+    strncpy(ownerChatId, senderChatId, sizeof(ownerChatId) - 1);
+    ownerChatId[sizeof(ownerChatId) - 1] = '\0';
+    saveOwnerChatId(ownerChatId);
+    syncLedMode();
+    char welcome[260];
+    snprintf_P(welcome, sizeof(welcome),
+      PSTR("خوش آمدید! بازو به باکس [%s] متصل شد. 🎉\n"
+           "برای آشنایی با امکانات و راهنمای چراغ LED روی برد، از دکمه‌های زیر استفاده کنید:"), chipID);
+    sendBaleMessage(senderChatId, welcome, MENU_MAIN, true);
+    return;
+  }
+
+  if (strcmp(senderChatId, ownerChatId) != 0) {
+    sendBaleMessage(senderChatId, "⛔ دسترسی غیرمجاز!", MENU_MAIN, false);
+    return;
+  }
+
+  if (hasSub(text, "انصراف")) {
+    uint8_t retMenu = (pendingInputMode != INPUT_NONE) ? pendingReturnMenu : MENU_MAIN;
+    pendingInputMode = INPUT_NONE;
+    if (retMenu == MENU_POWER) showPowerMenu(senderChatId, "لغو شد.");
+    else if (retMenu == MENU_TEMP) showTempMenu(senderChatId, "لغو شد.");
+    else if (retMenu == MENU_CALIB) showCalibMenu(senderChatId, "لغو شد.");
+    else if (retMenu == MENU_TIMING) showTimingMenu(senderChatId, "لغو شد.");
+    else sendBaleMessage(senderChatId, "منوی اصلی سایلنت شو:", MENU_MAIN, true);
+    return;
+  }
+
+  bool isMenuOrGlobalCmd = (
+    strcmp(text, "/start") == 0 || strcmp(text, "/on") == 0 || strcmp(text, "/off") == 0 ||
+    strcmp(text, "/status") == 0 || strcmp(text, "/reboot") == 0 || strcmp(text, "/led") == 0 ||
+    hasSub(text, "بازگشت") || hasSub(text, "روشن کردن") || hasSub(text, "خاموش کردن") ||
+    hasSub(text, "استعلام وضعیت") || hasSub(text, "تنظیمات دما") || hasSub(text, "تنظیم حالت برق") ||
+    hasSub(text, "تغییر وای‌فای") || hasSub(text, "راهنما و آموزش") || hasSub(text, "چراغ") ||
+    hasSub(text, "ریبوت دستگاه") || hasSub(text, "ریست کارخانه") || hasSub(text, "تایید ریست") ||
+    strcmp(text, "روشن") == 0 || strcmp(text, "خاموش") == 0
+  );
+
+  if (isMenuOrGlobalCmd) {
+    pendingInputMode = INPUT_NONE;
+  } else if (pendingInputMode != INPUT_NONE) {
+    handleCustomInputValue(senderChatId, text);
+    return;
+  }
+
+  // ========================================================
+  // ۱. منوی رفتار برق و شبکه
+  // ========================================================
+  if (hasSub(text, "همیشه خاموش")) {
+    powerMode = 0;
+    savePowerSettings();
+    showPowerMenu(senderChatId, "✅ ذخیره شد: پس از وصل مجدد برق، باکس خاموش می‌ماند 🔒");
+  }
+  else if (hasSub(text, "همیشه روشن")) {
+    powerMode = 1;
+    savePowerSettings();
+    showPowerMenu(senderChatId, "✅ ذخیره شد: پس از وصل برق و برقراری ارتباط با شبکه/بله، باکس خودکار روشن می‌شود ⚡");
+  }
+  else if (hasSub(text, "حافظه")) {
+    powerMode = 2;
+    savePowerSettings();
+    showPowerMenu(senderChatId, "✅ ذخیره شد: پس از وصل برق و برقراری ارتباط شبکه/بله، آخرین وضعیت قبلی بازیابی می‌شود 💾");
+  }
+  else if (hasSub(text, "تاخیر وصل")) {
+    char p[260];
+    snprintf_P(p, sizeof(p),
+      PSTR("⏳ مقدار فعلی تاخیر وصل پس از اتصال شبکه: %u ثانیه\n"
+           "لطفاً عدد دلخواه بر حسب ثانیه را وارد کنید (0 تا 3600 ثانیه، 0 = فوری):"),
+      (unsigned)powerOnDelaySec);
+    startCustomInput(senderChatId, INPUT_POWER_DELAY, MENU_POWER, p);
+  }
+  else if (hasSub(text, "قطع در قطعی شبکه")) {
+    char cutStr[48];
+    formatDurationSec(offlineCutSec, cutStr, sizeof(cutStr), false);
+    char p[320];
+    snprintf_P(p, sizeof(p),
+      PSTR("📡 تنظیم قطع خودکار رله در قطعی طولانی اینترنت/ربات (فعلی: %s)\n"
+           "اگر می‌خواهید در قطعی طولانی رله خاموش شود، مدت زمان را به ثانیه (10 تا 86400) وارد کنید یا 0 برای غیرفعال:"),
+      cutStr);
+    startCustomInput(senderChatId, INPUT_OFFLINE_CUT, MENU_POWER, p);
+  }
+  else if (hasSub(text, "تنظیم حالت برق") || hasSub(text, "حالت برق")) {
+    showPowerMenu(senderChatId, NULL);
+  }
+  // ========================================================
+  // ۲. کالیبراسیون دما (قبل از بررسی‌های عمومی "درجه" و "دما")
+  // ========================================================
+  else if (hasSub(text, "صفر کردن کالیبراسیون")) {
+    tempOffsetDeci = 0;
+    saveAdvancedTempSettings();
+    if (sensorValid) currentTemp = rawTemp;
+    showCalibMenu(senderChatId, "✅ کالیبراسیون دما صفر شد.");
+  }
+  else if (hasSub(text, "آفست دلخواه")) {
+    char offS[16], p[260];
+    formatDeci(tempOffsetDeci, offS, sizeof(offS), true);
+    snprintf_P(p, sizeof(p),
+      PSTR("✏️ آفست کالیبراسیون فعلی: %s °C\n"
+           "عدد دلخواه خود را بین -30 تا +30 وارد کنید (مثلاً -1.5 یا 2.3):"),
+      offS);
+    startCustomInput(senderChatId, INPUT_TEMP_OFFSET, MENU_CALIB, p);
+  }
+  else if (hasSub(text, "➕ 1 درجه") || hasSub(text, "➖ 1 درجه") ||
+           hasSub(text, "➕ 0.5 درجه") || hasSub(text, "➖ 0.5 درجه")) {
+    int16_t delta = 0;
+    if (hasSub(text, "➕ 1")) delta = 10;
+    else if (hasSub(text, "➖ 1")) delta = -10;
+    else if (hasSub(text, "➕ 0.5")) delta = 5;
+    else if (hasSub(text, "➖ 0.5")) delta = -5;
+
+    tempOffsetDeci += delta;
+    if (tempOffsetDeci > 300) tempOffsetDeci = 300;
+    if (tempOffsetDeci < -300) tempOffsetDeci = -300;
+    saveAdvancedTempSettings();
+    if (sensorValid) currentTemp = rawTemp + getTempOffsetC();
+    showCalibMenu(senderChatId, "✅ کالیبراسیون اعمال شد!");
+  }
+  else if (strncmp(text, "کالیبره", strlen("کالیبره")) == 0) {
+    float v = 0;
+    if (parseSignedFloat(text, &v) && v >= -30.0f && v <= 30.0f) {
+      tempOffsetDeci = (int16_t)lroundf(v * 10.0f);
+      saveAdvancedTempSettings();
+      if (sensorValid) currentTemp = rawTemp + getTempOffsetC();
+      showCalibMenu(senderChatId, "✅ آفست کالیبراسیون ذخیره شد.");
+    } else {
+      sendBaleMessage(senderChatId, "⛔ مقدار باید بین -30 تا +30 باشد (مثلاً: کالیبره -1.5).", MENU_CALIB, true);
+    }
+  }
+  else if (hasSub(text, "کالیبراسیون دما")) {
+    showCalibMenu(senderChatId, NULL);
+  }
+  // ========================================================
+  // ۳. زمان سنجش و گزارش خودکار (ثانیه و دقیقه + دلخواه)
+  // ========================================================
+  else if (hasSub(text, "سرعت خواندن دلخواه")) {
+    char p[240];
+    snprintf_P(p, sizeof(p),
+      PSTR("⏱ سرعت فعلی خواندن سنسور: هر %u ثانیه\n"
+           "لطفاً عدد دلخواه بین 1 تا 3600 ثانیه وارد کنید:"),
+      (unsigned)tempReadIntervalSec);
+    startCustomInput(senderChatId, INPUT_READ_SEC, MENU_TIMING, p);
+  }
+  else if (hasSub(text, "گزارش دلخواه (ثانیه)")) {
+    char dStr[56];
+    formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+    char p[300];
+    snprintf_P(p, sizeof(p),
+      PSTR("📩 فاصله گزارش خودکار فعلی: %s\n"
+           "لطفاً فاصله گزارش دلخواه را بر حسب ثانیه وارد کنید (مثلاً 1 برای هر 1 ثانیه، یا 0 برای خاموش، حداکثر 86400):"),
+      dStr);
+    startCustomInput(senderChatId, INPUT_REPORT_SEC, MENU_TIMING, p);
+  }
+  else if (hasSub(text, "گزارش دلخواه (دقیقه)")) {
+    char dStr[56];
+    formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+    char p[280];
+    snprintf_P(p, sizeof(p),
+      PSTR("📩 فاصله گزارش خودکار فعلی: %s\n"
+           "لطفاً فاصله گزارش دلخواه را بر حسب دقیقه وارد کنید (مثلاً 2 یا 10، یا 0 برای خاموش، حداکثر 1440):"),
+      dStr);
+    startCustomInput(senderChatId, INPUT_REPORT_MIN, MENU_TIMING, p);
+  }
+  else if (hasSub(text, "قطع گزارش خودکار") || strcmp(text, "/stopreport") == 0) {
+    tempReportIntervalSec = 0;
+    autoReportBackoffUntil = 0;
+    saveAdvancedTempSettings();
+    showTimingMenu(senderChatId, "🔕 ارسال خودکار دوره‌ای غیرفعال شد (هشدار بحرانی داغی همچنان فعال است).");
+  }
+  else if (hasSub(text, "⏱") && (hasSub(text, "1ث") || hasSub(text, "2ث") || hasSub(text, "5ث") || hasSub(text, "10ث"))) {
+    uint32_t sec = 2;
+    if (parseUnsignedLong(text, &sec) && sec >= 1 && sec <= 3600) {
+      tempReadIntervalSec = (uint16_t)sec;
+      saveAdvancedTempSettings();
+      char msg[160];
+      snprintf_P(msg, sizeof(msg), PSTR("✅ سرعت خواندن سنسور روی هر [%u ثانیه] تنظیم شد."), (unsigned)tempReadIntervalSec);
+      showTimingMenu(senderChatId, msg);
+    }
+  }
+  else if (hasSub(text, "📩")) {
+    uint32_t val = 0;
+    if (parseUnsignedLong(text, &val) && val >= 1) {
+      if (hasSub(text, "د") && !hasSub(text, "ث")) tempReportIntervalSec = val * 60UL;
+      else tempReportIntervalSec = val;
+      lastAutoReportMs = millis();
+      autoReportBackoffUntil = 0;
+      saveAdvancedTempSettings();
+      char dStr[56], msg[180];
+      formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ گزارش خودکار فعال شد: %s"), dStr);
+      showTimingMenu(senderChatId, msg);
+    }
+  }
+  else if (strncmp(text, "گزارش", strlen("گزارش")) == 0) {
+    uint32_t val = 0;
+    if (parseUnsignedLong(text, &val)) {
+      if (hasSub(text, "دقیقه")) tempReportIntervalSec = val * 60UL;
+      else tempReportIntervalSec = val;
+      if (tempReportIntervalSec > 86400UL) tempReportIntervalSec = 86400UL;
+      lastAutoReportMs = millis();
+      autoReportBackoffUntil = 0;
+      saveAdvancedTempSettings();
+      char dStr[56], msg[180];
+      formatDurationSec(tempReportIntervalSec, dStr, sizeof(dStr), true);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ گزارش خودکار تنظیم شد: %s"), dStr);
+      showTimingMenu(senderChatId, msg);
+    }
+  }
+  else if (strncmp(text, "خواندن", strlen("خواندن")) == 0) {
+    uint32_t val = 0;
+    if (parseUnsignedLong(text, &val) && val >= 1 && val <= 3600) {
+      tempReadIntervalSec = (uint16_t)val;
+      saveAdvancedTempSettings();
+      char msg[160];
+      snprintf_P(msg, sizeof(msg), PSTR("✅ سرعت خواندن سنسور روی [%u ثانیه] ذخیره شد."), (unsigned)tempReadIntervalSec);
+      showTimingMenu(senderChatId, msg);
+    }
+  }
+  else if (hasSub(text, "زمان سنجش")) {
+    showTimingMenu(senderChatId, NULL);
+  }
+  // ========================================================
+  // ۴. منوی دما، دمای قطع دلخواه و حساسیت داغی
+  // ========================================================
+  else if (hasSub(text, "دمای قطع دلخواه")) {
+    char limS[16], p[260];
+    formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+    snprintf_P(p, sizeof(p),
+      PSTR("✏️ سقف قطع دمای فعلی: %s °C\n"
+           "عدد دلخواه خود را بین 10 تا 120 درجه وارد کنید (عدد صحیح یا اعشاری مثل 63.5):"),
+      limS);
+    startCustomInput(senderChatId, INPUT_TEMP_LIMIT, MENU_TEMP, p);
+  }
+  else if (hasSub(text, "حساسیت قطع داغی")) {
+    char p[260];
+    snprintf_P(p, sizeof(p),
+      PSTR("🛡 تعداد تایید متوالی فعلی قبل از قطع اضطراری: %u بار\n"
+           "لطفاً عدد دلخواه بین 1 تا 30 را وارد کنید (1 = قطع فوری با اولین مشاهده دما بالای سقف):"),
+      (unsigned)overheatStrikesLimit);
+    startCustomInput(senderChatId, INPUT_STRIKES, MENU_TEMP, p);
+  }
+  else if (hasSub(text, "غیرفعال کردن قطع دما")) {
+    tempProtEnabled = false;
+    thermalLockout = false;
+    overheatStrikeCount = 0;
+    saveThermalSettings();
+    syncLedMode();
+    showTempMenu(senderChatId, "⚠️ سیستم قطع خودکار دما غیرفعال شد.");
+  }
+  else if (hasSub(text, "بازگشت به منوی دما")) {
+    showTempMenu(senderChatId, NULL);
+  }
+  else if (hasSub(text, "تنظیمات دما")) {
+    showTempMenu(senderChatId, NULL);
+  }
+  else if (strcmp(text, "دما") == 0) {
+    char msg[180], numBuf[16];
+    if (sensorValid) {
+      formatFloat1(currentTemp, numBuf, sizeof(numBuf), false);
+      snprintf_P(msg, sizeof(msg), PSTR("🌡 دمای فعلی باکس: %s °C\n▫️ سقف قطع: %s"),
+        numBuf, tempProtEnabled ? "فعال" : "غیرفعال");
+    } else {
+      snprintf_P(msg, sizeof(msg), PSTR("🌡 سنسور دما نامعتبر / قطع است ⚠️"));
+    }
+    sendBaleMessage(senderChatId, msg, MENU_TEMP, true);
+  }
+  else if (hasSub(text, "درجه") || strncmp(text, "دما", strlen("دما")) == 0) {
+    float v = 0;
+    if (parseSignedFloat(text, &v) && v >= 10.0f && v <= 120.0f) {
+      tempLimitDeci = (int16_t)lroundf(v * 10.0f);
+      tempProtEnabled = true;
+      overheatStrikeCount = 0;
+      saveThermalSettings();
+      char limS[16], msg[160];
+      formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+      snprintf_P(msg, sizeof(msg), PSTR("✅ سقف دمای قطع خودکار روی [%s °C] ذخیره شد. 🌡"), limS);
+      showTempMenu(senderChatId, msg);
+    } else {
+      sendBaleMessage(senderChatId, "⛔ عدد دما باید بین 10 تا 120 درجه سانتی‌گراد باشد!", MENU_TEMP, true);
+    }
+  }
+  // ========================================================
+  // ۵. راهنما و آموزش + راهنمای جامع چراغ LED
+  // ========================================================
+  else if (hasSub(text, "راهنمای چراغ") || hasSub(text, "کدهای چراغ") || strcmp(text, "/led") == 0 || strcmp(text, "چراغ") == 0) {
+    showLedGuide(senderChatId, MENU_MAIN);
+  }
+  else if (hasSub(text, "آموزش کار با ربات")) {
+    sendBaleMessage(senderChatId,
+      "📘 راهنمای استفاده از سیستم سایلنت شو:\n"
+      "1️⃣ دکمه‌های «🟢 روشن کردن» و «🔴 خاموش کردن» برای قطع و وصل دستی رله هستند.\n"
+      "2️⃣ برای ایمنی کامل، هنگام روشن شدن دستگاه تا زمانی که اتصال وای‌فای و ربات بله برقرار نشود، رله تحت هیچ شرایطی روشن نمی‌شود (حتی در حالت همیشه روشن یا حافظه‌دار).\n"
+      "3️⃣ در «⚙️ تنظیم حالت برق» می‌توانید رفتار برق، تاخیر وصل (ثانیه) و قطع خودکار در قطعی طولانی اینترنت را کاملاً دلخواه تنظیم کنید.\n"
+      "4️⃣ در «🌡 تنظیمات دما» علاوه بر گزینه‌های آماده، تمام بخش‌ها دکمه «✏️ دلخواه» دارند تا هر عددی (اعشاری، ثانیه یا دقیقه) وارد کنید.\n"
+      "5️⃣ در قفل حرارتی، با سرد شدن باکس رله خودکار وصل نمی‌شود تا زمانی که با «🟢 روشن کردن» تایید کنید.\n"
+      "6️⃣ از دکمه «💡 راهنمای چراغ LED» می‌توانید در هر لحظه وضعیت چراغ آبی روی برد و معنای همه الگوها را ببینید.",
+      MENU_HELP, true);
+  }
+  else if (hasSub(text, "راهنما و آموزش")) {
+    sendBaleMessage(senderChatId, "📖 بخش راهنمای کامل سیستم سایلنت شو:\nلطفاً موضوع مورد نظر را انتخاب کنید:", MENU_HELP, true);
+  }
+  // ========================================================
+  // ۶. بازگشت به منوی اصلی
+  // ========================================================
+  else if (hasSub(text, "بازگشت") || strcmp(text, "/start") == 0) {
+    sendBaleMessage(senderChatId, "منوی اصلی سایلنت شو:", MENU_MAIN, true);
+  }
+  // ========================================================
+  // ۷. کنترل دستی رله
+  // ========================================================
+  else if (hasSub(text, "روشن کردن") || strcmp(text, "روشن") == 0 || strcmp(text, "/on") == 0) {
+    startupPowerApplied = true;
+    startupDelayPending = false;
+    offlineCutTriggered = false;
+
+    if (thermalLockout) {
+      if (tempProtEnabled && sensorValid && currentTemp >= getTempLimitC()) {
+        char curS[16], limS[16], msg[280];
+        formatFloat1(currentTemp, curS, sizeof(curS), false);
+        formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+        snprintf_P(msg, sizeof(msg),
+          PSTR("⛔ خطا: باکس در حالت «قفل حرارتی» است و دما (%s °C) هنوز از سقف (%s °C) پایین‌تر نیامده است!"),
+          curS, limS);
+        sendBaleMessage(senderChatId, msg, MENU_MAIN, true);
+        return;
+      }
+      thermalLockout = false;
+      overheatStrikeCount = 0;
+      saveThermalSettings();
+      setRelay(true);
+      char msg[220];
+      if (sensorValid) {
+        char curS[16];
+        formatFloat1(currentTemp, curS, sizeof(curS), false);
+        snprintf_P(msg, sizeof(msg), PSTR("✅ قفل حرارتی برطرف شد و باکس روشن گردید! 🟢⚡\n▫️ دمای فعلی: %s °C"), curS);
+      } else {
+        snprintf_P(msg, sizeof(msg), PSTR("✅ قفل حرارتی برطرف شد و باکس روشن گردید! 🟢⚡"));
+      }
+      sendBaleMessage(senderChatId, msg, MENU_MAIN, true);
+    } else {
+      if (tempProtEnabled && sensorValid && currentTemp >= getTempLimitC()) {
+        char curS[16], limS[16], msg[240];
+        formatFloat1(currentTemp, curS, sizeof(curS), false);
+        formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+        snprintf_P(msg, sizeof(msg),
+          PSTR("⛔ دمای باکس (%s °C) از سقف مجاز (%s °C) بالاتر است. امکان روشن کردن وجود ندارد!"),
+          curS, limS);
+        sendBaleMessage(senderChatId, msg, MENU_MAIN, true);
+        return;
+      }
+      setRelay(true);
+      sendBaleMessage(senderChatId, "سایلنت باکس روشن شد! 🟢⚡", MENU_MAIN, true);
+    }
+  }
+  else if (hasSub(text, "خاموش کردن") || strcmp(text, "خاموش") == 0 || strcmp(text, "/off") == 0) {
+    startupPowerApplied = true;
+    startupDelayPending = false;
+    setRelay(false);
+    sendBaleMessage(senderChatId, "سایلنت باکس خاموش شد! 🔴", MENU_MAIN, true);
+  }
+  // ========================================================
+  // ۸. استعلام وضعیت جامع (همراه با وضعیت لحظه‌ای چراغ LED)
+  // ========================================================
+  else if (hasSub(text, "استعلام وضعیت") || hasSub(text, "وضعیت") || strcmp(text, "/status") == 0) {
+    const char* pModeStr = (powerMode == 0) ? "🔒 همیشه خاموش" : (powerMode == 1 ? "⚡ همیشه روشن" : "💾 حافظه‌دار");
+    char tempStr[44], curS[16], rawS[16];
+    if (sensorValid) {
+      formatFloat1(currentTemp, curS, sizeof(curS), false);
+      formatFloat1(rawTemp, rawS, sizeof(rawS), false);
+      snprintf_P(tempStr, sizeof(tempStr), PSTR("%s °C (خام: %s)"), curS, rawS);
+    } else {
+      snprintf_P(tempStr, sizeof(tempStr), PSTR("خطای سنسور (قطع) ⚠️"));
+    }
+
+    char limStr[28], limS[16];
+    if (tempProtEnabled) {
+      formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+      snprintf_P(limStr, sizeof(limStr), PSTR("%s °C (%uبار)"), limS, (unsigned)overheatStrikesLimit);
+    } else {
+      snprintf_P(limStr, sizeof(limStr), PSTR("غیرفعال"));
+    }
+
+    char repStr[56], cutStr[48], upStr[56], offS[16];
+    formatDurationSec(tempReportIntervalSec, repStr, sizeof(repStr), true);
+    formatDurationSec(offlineCutSec, cutStr, sizeof(cutStr), false);
+    formatUptime(millis(), upStr, sizeof(upStr));
+    formatDeci(tempOffsetDeci, offS, sizeof(offS), true);
+
+    const char* lockStr = thermalLockout ? "⛔ بله (قفل حرارتی)" : "خیر (عادی ✅)";
+
+    char st[1000];
+    snprintf_P(st, sizeof(st),
+      PSTR("📊 گزارش وضعیت سایلنت شو:\n"
+           "▫️ وضعیت رله: %s\n"
+           "▫️ وضعیت چراغ برد: %s\n"
+           "▫️ دمای سنسور: %s | کالیبره: %s °C\n"
+           "▫️ سقف قطع دما: %s\n"
+           "▫️ سنجش / گزارش: هر %uث / %s\n"
+           "▫️ قفل حرارتی: %s\n"
+           "▫️ رفتار برق: %s (تاخیر وصل: %uث)\n"
+           "▫️ قطع در نبود شبکه: %s\n"
+           "▫️ سیگنال وای‌فای: %d dBm\n"
+           "▫️ کارکرد مداوم: %s\n"
+           "▫️ رم آزاد / بلوک: %u / %u بایت\n"
+           "▫️ شناسه باکس: %s"),
+      relayState ? "روشن ⚡" : "خاموش ⛔",
+      getLedModeDesc(g_ledMode),
+      tempStr, offS,
+      limStr,
+      (unsigned)tempReadIntervalSec, repStr,
+      lockStr,
+      pModeStr, (unsigned)powerOnDelaySec,
+      cutStr,
+      (int)WiFi.RSSI(),
+      upStr,
+      (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxFreeBlockSize(),
+      chipID);
+    sendBaleMessage(senderChatId, st, MENU_MAIN, true);
+  }
+  // ========================================================
+  // ۹. ریبوت، تغییر وای‌فای و ریست کارخانه (با ACK قبل از ریست!)
+  // ========================================================
+  else if (hasSub(text, "ریبوت دستگاه") || strcmp(text, "/reboot") == 0) {
+    ackBaleUpdate(lastUpdateId + 1);
+    sendBaleMessage(senderChatId, "🔄 در حال ریبوت نرم‌افزاری دستگاه... (رله تا اتصال مجدد شبکه خاموش می‌ماند)", MENU_MAIN, true);
+    safeRestart();
+  }
+  else if (hasSub(text, "تغییر وای‌فای") || hasSub(text, "وایفای")) {
+    ackBaleUpdate(lastUpdateId + 1);
+    sendBaleMessage(senderChatId, "📶 تنظیمات وای‌فای پاک شد. دستگاه روی هات‌اسپات راه‌اندازی می‌شود...", MENU_MAIN, false);
+    setRelay(false);
+    delay(400);
+    WiFiManager wm;
+    wm.resetSettings();
+    safeRestart();
+  }
+  else if (hasSub(text, "ریست کارخانه")) {
+    sendBaleMessage(senderChatId, "⚠️ هشدار: جهت ریست کامل حافظه، عبارت [تایید ریست] را ارسال کنید.", MENU_MAIN, true);
+  }
+  else if (hasSub(text, "تایید ریست")) {
+    ackBaleUpdate(lastUpdateId + 1);
+    sendBaleMessage(senderChatId, "دستگاه کاملاً ریست شد. راه‌اندازی مجدد...", MENU_MAIN, false);
+    delay(400);
+    factoryReset();
+  }
+  else {
+    sendBaleMessage(senderChatId, "❓ دستور متوجه نشدم. از دکمه‌های منو استفاده کنید:", MENU_MAIN, true);
+  }
+}
+
+void checkBaleUpdates() {
+  if (WiFi.status() != WL_CONNECTED || baleToken[0] == '\0') return;
+  if (ESP.getFreeHeap() < 5000) return;
+
+  char idStr[24];
+  int64ToStr(lastUpdateId + 1, idStr, sizeof(idStr));
+  // پارامتر timeout=1 باعث می‌شود سرور بله حتی وقتی پیام جدیدی نیست ظرف ۱ ثانیه 200 OK برگرداند
+  snprintf_P(g_pathBuf, sizeof(g_pathBuf), PSTR("/bot%s/getUpdates?offset=%s&limit=1&timeout=1"), baleToken, idStr);
+
+  int code = 0;
+  bool ok = baleHttpRequest("GET", g_pathBuf, NULL, 0, g_rxBuf, sizeof(g_rxBuf), &code);
+  lastBaleHttpCode = code;
+
+  if (!ok) {
+    consecutiveBotErrors++;
+    if (consecutiveBotErrors == 3) {
+      // ریست نشست TLS در صورت منقضی شدن روی سرور
+      tlsSession = BearSSL::Session();
+      tlsClient.setSession(&tlsSession);
+      tlsClient.stop();
+    }
+    syncLedMode();
+    return;
+  }
+
+  if (code == 200) {
+    botVerifiedOnline = true;
+    botLastOkMs = millis();
+    consecutiveBotErrors = 0;
+    syncLedMode();
+
+    const char* idxUp = findJsonKey(g_rxBuf, "\"update_id\"", g_rxBuf);
+    if (idxUp) {
+      int64_t upId = 0;
+      if (extractJsonInt64(g_rxBuf, "\"update_id\"", idxUp, &upId) && upId > 0) {
+        lastUpdateId = upId;
+      }
+
+      char senderChatId[32] = "";
+      const char* idxChat = findJsonKey(g_rxBuf, "\"chat\"", idxUp);
+      if (idxChat) {
+        int64_t cid = 0;
+        if (extractJsonInt64(g_rxBuf, "\"id\"", idxChat, &cid)) {
+          int64ToStr(cid, senderChatId, sizeof(senderChatId));
+        }
+      }
+
+      char msgText[220] = "";
+      if (extractJsonStr(g_rxBuf, "\"text\"", idxUp, msgText, sizeof(msgText))) {
+        if (senderChatId[0] != '\0' && msgText[0] != '\0') {
+          processCommand(senderChatId, msgText);
+        }
+      }
+    }
+  } else if (code == 429) {
+    autoReportBackoffUntil = millis() + 3000UL;
+    botLastOkMs = millis();
+  } else if (code != 401 && code != 403 && code != 404) {
+    consecutiveBotErrors++;
+  }
+  syncLedMode();
+}
+
+// ============================================================
+// وظیفه غیرمسدودکننده سنجش دما و ارسال گزارش دوره‌ای
+// ============================================================
+void handleTemperatureTask(unsigned long now) {
+  static unsigned long lastConvPollMs = 0;
+  unsigned long intervalMs = (unsigned long)tempReadIntervalSec * 1000UL;
+  if (intervalMs < 1000UL) intervalMs = 1000UL;
+
+  if (!tempConvActive && (now - lastTempStartMs >= intervalMs)) {
+    sensors.requestTemperatures();
+    tempConvActive = true;
+    tempConvStartMs = now;
+    lastTempStartMs = now;
+    lastConvPollMs = now;
+  }
+
+  // بعد از 200ms هر 25ms وضعیت اتمام تبدیل بررسی می‌شود:
+  // روی چیپ اصلی (10-بیتی) در ~200ms و روی چیپ کلون (12-بیتی) در ~760ms آماده می‌شود
+  if (tempConvActive && (now - tempConvStartMs >= 200UL) && (now - lastConvPollMs >= 25UL)) {
+    lastConvPollMs = now;
+    if (!sensors.isConversionComplete() && (now - tempConvStartMs < 820UL)) {
+      return;
+    }
+    tempConvActive = false;
+
+    float t = hasTempSensorAddr ? sensors.getTempC(tempSensorAddr) : sensors.getTempCByIndex(0);
+    if (t > -50.0f && t < 125.0f && t != 85.0f) {
+      rawTemp = t;
+      currentTemp = rawTemp + getTempOffsetC();
+      sensorValid = true;
+      sensorErrorCount = 0;
+      syncLedMode();
+
+      if (sensorErrorAlertSent) {
+        sensorErrorAlertSent = false;
+        if (ownerChatId[0] != '\0' && botVerifiedOnline) {
+          char curS[16], msg[160];
+          formatFloat1(currentTemp, curS, sizeof(curS), false);
+          snprintf_P(msg, sizeof(msg), PSTR("✅ ارتباط با سنسور دما برقرار شد (دمای فعلی: %s °C)."), curS);
+          sendBaleMessage(ownerChatId, msg, MENU_MAIN, false);
+        }
+      }
+
+      if (tempProtEnabled && relayState && !thermalLockout) {
+        if (currentTemp >= getTempLimitC()) {
+          overheatStrikeCount++;
+          if (overheatStrikeCount >= overheatStrikesLimit) {
+            thermalLockout = true;
+            saveThermalSettings();
+            setRelay(false);
+
+            if (ownerChatId[0] != '\0') {
+              char curS[16], limS[16], alertMsg[420];
+              formatFloat1(currentTemp, curS, sizeof(curS), false);
+              formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+              snprintf_P(alertMsg, sizeof(alertMsg),
+                PSTR("🚨 هشدار بحرانی افزایش دما!\n"
+                     "▫️ دمای باکس به [%s °C] رسید (سقف مجاز: %s °C).\n"
+                     "⛔ رله به صورت خودکار قطع شد و سیستم وارد «قفل حرارتی» گردید.\n"
+                     "📌 برای روشن شدن مجدد پس از خنک شدن، دکمه «🟢 روشن کردن» را بزنید."),
+                curS, limS);
+              sendBaleMessage(ownerChatId, alertMsg, MENU_MAIN, true);
+            }
+          }
+        } else {
+          overheatStrikeCount = 0;
+        }
+      }
+    } else {
+      sensorErrorCount++;
+      if ((sensorErrorCount % 5) == 0) {
+        initTempSensor();
+      }
+      if (sensorErrorCount >= 5) {
+        sensorValid = false;
+        syncLedMode();
+        if (!sensorErrorAlertSent && ownerChatId[0] != '\0' && botVerifiedOnline) {
+          sensorErrorAlertSent = true;
+          sendBaleMessage(ownerChatId,
+            "⚠️ هشدار: ارتباط با سنسور دمای DS18B20 قطع است! سیم‌کشی پایه RX و مقاومت پول‌آپ به 3.3V را بررسی کنید.",
+            MENU_MAIN, false);
+        }
+      }
+    }
+  }
+}
+
+void handleAutoReportTask(unsigned long now) {
+  if (tempReportIntervalSec == 0 || !botVerifiedOnline || ownerChatId[0] == '\0' ||
+      baleToken[0] == '\0' || WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  if ((long)(now - autoReportBackoffUntil) < 0) return;
+
+  unsigned long repMs = (unsigned long)tempReportIntervalSec * 1000UL;
+  if (now - lastAutoReportMs >= repMs) {
+    lastAutoReportMs = now;
+
+    char tempStr[28], curS[16], limS[16], upStr[56], msg[320];
+    if (sensorValid) {
+      formatFloat1(currentTemp, curS, sizeof(curS), false);
+      snprintf_P(tempStr, sizeof(tempStr), PSTR("%s °C"), curS);
+    } else {
+      snprintf_P(tempStr, sizeof(tempStr), PSTR("خطای سنسور ⚠️"));
+    }
+    formatDeci(tempLimitDeci, limS, sizeof(limS), false);
+    formatUptime(now, upStr, sizeof(upStr));
+
+    snprintf_P(msg, sizeof(msg),
+      PSTR("📡 گزارش وضعیت سایلنت شو:\n"
+           "▫️ رله: %s | قفل: %s\n"
+           "▫️ دما: %s (سقف: %s °C)\n"
+           "▫️ وای‌فای: %d dBm | کارکرد: %s"),
+      relayState ? "روشن ⚡" : "خاموش ⛔",
+      thermalLockout ? "فعال ⛔" : "عادی ✅",
+      tempStr, limS,
+      (int)WiFi.RSSI(), upStr);
+
+    sendBaleMessage(ownerChatId, msg, MENU_MAIN, false);
+  }
+}
+
+// ============================================================
+// SETUP
+// ============================================================
+void setup() {
+  // ۱. اولین خط کد: رله فوراً در وضعیت خاموش قفل می‌شود تا زمان اتصال کامل به شبکه و ربات بله
+  digitalWrite(RELAY_PIN, RELAY_OFF);
+  pinMode(RELAY_PIN, OUTPUT);
+  relayState = false;
+
+  system_update_cpu_freq(160);
+
+  // ۲. جداسازی کامل UART0 و UART1 از پایه‌های LED (GPIO1/GPIO2) و سنسور (GPIO3)
+  Serial.end();
+  Serial1.end();
+  system_set_os_print(0);
+  pinMode(LED_PIN_01, FUNCTION_3);
+  pinMode(LED_PIN_01, OUTPUT);
+  pinMode(LED_PIN_01S, FUNCTION_0);
+  pinMode(LED_PIN_01S, OUTPUT);
+  setStatusLed(false);
+  pinMode(ONE_WIRE_BUS, FUNCTION_3);
+
+  // ۳. فعال‌سازی فوری تایمر سخت‌افزاری چراغ اعلان (مستقل از مکث‌های شبکه کار می‌کند!)
+  g_inConfigPortal = false;
+  g_ledMode = LED_WIFI_ERR;
+  g_ledStep = 0;
+  ledTicker.attach_ms(50, onLedTicker);
+
+  // ۴. تشخیص ریست ۲ باره ایمن: فقط با فشار دکمه ریست سخت‌افزاری (نه با کرش یا قطع برق!)
+  uint32_t rstReason = ESP.getResetInfoPtr()->reason;
+  bool forceConfig = false;
+  ESP.rtcUserMemoryRead(64, (uint32_t*)&rtcMem, sizeof(rtcMem));
+
+  if (rstReason == REASON_EXT_SYS_RST) {
+    if (rtcMem.magic == DRD_MAGIC && rtcMem.flag == 1) {
+      forceConfig = true;
+      clearDrdFlag();
+    } else {
+      rtcMem.magic = DRD_MAGIC;
+      rtcMem.flag = 1;
+      ESP.rtcUserMemoryWrite(64, (uint32_t*)&rtcMem, sizeof(rtcMem));
+    }
+  } else {
+    clearDrdFlag();
+  }
+
+  // ۵. بازیابی تنظیمات EEPROM (همراه با مهاجرت خودکار از نسخه قبلی)
+  EEPROM.begin(512);
+  if (EEPROM.read(0) != 0x53 || EEPROM.read(1) != 0x48) {
+    EEPROM.write(0, 0x53);
+    EEPROM.write(1, 0x48);
+    EEPROM.write(10, 0);
+    EEPROM.write(11, 0);
+    EEPROM.commit();
+  }
+
+  if (EEPROM.read(15) != 0x54) {
+    EEPROM.write(12, 0);
+    EEPROM.write(13, 70);
+    EEPROM.write(14, 1);
+    EEPROM.write(15, 0x54);
+    EEPROM.commit();
+  }
+
+  if (EEPROM.read(105) != 0x56) {
+    EEPROM.write(16, 0);
+    EEPROM.write(17, 0);
+    EEPROM.write(18, 2);
+    EEPROM.write(19, 0);
+    EEPROM.write(105, 0x56);
+    EEPROM.commit();
+  }
+
+  if (EEPROM.read(150) != 0x5A) {
+    byte oldLim = EEPROM.read(13);
+    if (oldLim < 25 || oldLim > 110) oldLim = 70;
+    int16_t initLimDeci = (int16_t)oldLim * 10;
+
+    byte oldRead = EEPROM.read(18);
+    if (oldRead < 1 || oldRead > 60) oldRead = 2;
+
+    byte oldRepMin = EEPROM.read(19);
+    if (oldRepMin > 240) oldRepMin = 0;
+    uint32_t initRepSec = (uint32_t)oldRepMin * 60UL;
+
+    writeEepromU16(151, (uint16_t)initLimDeci);
+    writeEepromU16(153, (uint16_t)oldRead);
+    writeEepromU32(155, initRepSec);
+    EEPROM.write(159, 3);
+    writeEepromU16(160, 0);
+    writeEepromU32(162, 0);
+    EEPROM.write(150, 0x5A);
+    EEPROM.commit();
+  }
+
+  powerMode = EEPROM.read(10);
+  if (powerMode > 2) powerMode = 0;
+  savedRelayBeforeBoot = (EEPROM.read(11) == 1);
+
+  thermalLockout = (EEPROM.read(12) == 1);
+  tempProtEnabled = (EEPROM.read(14) == 1);
+  tempLimitDeci = (int16_t)readEepromU16(151);
+  if (tempLimitDeci < 100 || tempLimitDeci > 1200) tempLimitDeci = 700;
+
+  tempOffsetDeci = (int16_t)readEepromU16(16);
+  if (tempOffsetDeci < -300 || tempOffsetDeci > 300) tempOffsetDeci = 0;
+
+  tempReadIntervalSec = readEepromU16(153);
+  if (tempReadIntervalSec < 1 || tempReadIntervalSec > 3600) tempReadIntervalSec = 2;
+
+  tempReportIntervalSec = readEepromU32(155);
+  if (tempReportIntervalSec > 86400UL) tempReportIntervalSec = 0;
+
+  overheatStrikesLimit = EEPROM.read(159);
+  if (overheatStrikesLimit < 1 || overheatStrikesLimit > 30) overheatStrikesLimit = 3;
+
+  powerOnDelaySec = readEepromU16(160);
+  if (powerOnDelaySec > 3600) powerOnDelaySec = 0;
+
+  offlineCutSec = readEepromU32(162);
+  if (offlineCutSec > 86400UL) offlineCutSec = 0;
+
+  // ۶. راه‌اندازی سریع سنسور دما
+  initTempSensor();
+  sensors.requestTemperatures();
+  lastTempStartMs = millis();
+
+  snprintf_P(chipID, sizeof(chipID), PSTR("%06lX"), (unsigned long)ESP.getChipId());
+  char apName[24];
+  snprintf_P(apName, sizeof(apName), PSTR("silentsho-%s"), chipID);
+
+  loadBaleToken();
+  loadOwnerChatId();
+
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(true);
+
+  // ۷. پورتال تنظیمات وای‌فای در اسکوپ محلی تا پس از خروج کل رم آن آزاد شود
+  {
+    WiFiManager wifiManager;
+    wifiManager.setDebugOutput(false);
+    wifiManager.setSaveConfigCallback(saveConfigCallback);
+    wifiManager.setAPCallback(onPortalStart);
+    wifiManager.setConnectTimeout(30);
+
+    bool hasSavedSsid = (WiFi.SSID().length() > 0);
+    if (!forceConfig && hasSavedSsid) {
+      wifiManager.setConfigPortalTimeout(180);
+    } else if (forceConfig && hasSavedSsid) {
+      wifiManager.setConfigPortalTimeout(300);
+    } else {
+      wifiManager.setConfigPortalTimeout(0);
+    }
+
+    char customHtml[480];
+    snprintf_P(customHtml, sizeof(customHtml),
+      PSTR("<div style='text-align:center; direction:rtl; font-family:tahoma; padding:15px; background:#f4f6f9; border-radius:10px; margin-bottom:15px; border:2px solid #0056b3;'>"
+           "<h2 style='color:#0056b3; margin:0;'>سایلنت شو (silentsho)</h2>"
+           "<p style='color:#555; font-size:13px;'>مدیریت هوشمند دما و برق سایلنت باکس</p>"
+           "<hr style='border:none; border-top:1px solid #ddd; margin:10px 0;'>"
+           "<p style='font-size:14px; margin:0;'>شناسه دستگاه:</p>"
+           "<h1 style='color:#d9534f; margin:8px 0; letter-spacing:2px; font-size:26px;'>%s</h1>"
+           "</div>"), chipID);
+
+    WiFiManagerParameter customBanner(customHtml);
+    wifiManager.addParameter(&customBanner);
+
+    WiFiManagerParameter customBaleToken("bale_token", "توکن بازوی بله مشتری", baleToken, 80);
+    wifiManager.addParameter(&customBaleToken);
+
+    if (forceConfig) {
+      g_inConfigPortal = true;
+      syncLedMode();
+      wifiManager.resetSettings();
+      if (!wifiManager.startConfigPortal(apName)) {
+        safeRestart();
+      }
+    } else {
+      if (!wifiManager.autoConnect(apName)) {
+        safeRestart();
+      }
+    }
+
+    g_inConfigPortal = false;
+    syncLedMode();
+
+    const char* rawTok = customBaleToken.getValue();
+    char entered[84];
+    strncpy(entered, rawTok ? rawTok : "", sizeof(entered) - 1);
+    entered[sizeof(entered) - 1] = '\0';
+    char* p = entered;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t elen = strlen(p);
+    while (elen > 0 && (p[elen - 1] == ' ' || p[elen - 1] == '\t')) p[--elen] = '\0';
+    if (strncmp(p, "bot", 3) == 0) p += 3;
+
+    if (shouldSaveConfig || (strlen(p) > 10 && strcmp(p, baleToken) != 0)) {
+      if (strlen(p) > 10) {
+        if (strcmp(p, baleToken) != 0) {
+          ownerChatId[0] = '\0';
+          saveOwnerChatId("");
+        }
+        strncpy(baleToken, p, sizeof(baleToken) - 1);
+        baleToken[sizeof(baleToken) - 1] = '\0';
+        saveBaleToken(baleToken);
+      }
+    }
+  }
+
+  // ۸. بستن کامل هات‌اسپات و تنظیم توان وای‌فای برای جلوگیری از افت ولتاژ رگولاتور 3.3V
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setOutputPower(18.5f);
+
+  // ۹. تنظیم کلاینت TLS پایدار (فقط یک نمونه در کل طول عمر برنامه)
+  tlsClient.setInsecure();
+  tlsClient.setSession(&tlsSession);
+  tlsClient.setTimeout(5000);
+
+  refreshSensorSyncIfReady();
+  syncLedMode();
+
+  // ۱۰. تایید ارتباط واقعی با ربات بله (getMe) و سپس اعمال وضعیت برق
+  bool netFail = false;
+  if (verifyBaleStartup(&netFail)) {
+    applyStartupPowerMode(millis());
+    syncLedMode();
+    notifyOnline("⚡ دستگاه و سنسور دما آنلاین شدند");
+  }
+
+  lastBotCheckMs = millis();
+  lastAutoReportMs = millis();
+  botLastOkMs = millis();
+  wifiReadyAtMs = millis();
+}
+
+// ============================================================
+// LOOP
+// ============================================================
+void loop() {
+  ESP.wdtFeed();
+  yield();
+
+  unsigned long now = millis();
+  syncLedMode();
+
+  // پاک کردن پرچم DRD بعد از ۵ ثانیه کارکرد پایدار
+  static bool drdCleared = false;
+  if (!drdCleared && now > 5000UL) {
+    drdCleared = true;
+    clearDrdFlag();
+  }
+
+  // انقضای خودکار حالت ورود عدد دلخواه بعد از ۲ دقیقه بدون پاسخ
+  if (pendingInputMode != INPUT_NONE && (now - pendingInputAtMs > 120000UL)) {
+    pendingInputMode = INPUT_NONE;
+  }
+
+  // خواندن غیرمسدودکننده سنسور دما
+  handleTemperatureTask(now);
+
+  // بررسی و مدیریت اتصال وای‌فای (کاملاً غیرمسدودکننده)
+  if (WiFi.status() != WL_CONNECTED) {
+    if (wasWifiConnected) {
+      wasWifiConnected = false;
+      wifiDisconnectMs = now;
+      lastWifiRetryMs = now;
+      tlsClient.stop();
+      syncLedMode();
+    } else {
+      if (now - lastWifiRetryMs >= 20000UL) {
+        lastWifiRetryMs = now;
+        WiFi.reconnect();
+      }
+      if (offlineCutSec > 0 && relayState && !offlineCutTriggered &&
+          (now - wifiDisconnectMs >= offlineCutSec * 1000UL)) {
+        offlineCutTriggered = true;
+        setRelay(false);
+      }
+      if (now - wifiDisconnectMs > 180000UL) {
+        safeRestart();
+      }
+    }
+    return;
+  } else if (!wasWifiConnected) {
+    wasWifiConnected = true;
+    wifiReadyAtMs = now + 1200UL;
+    syncLedMode();
+  }
+
+  if ((long)(now - wifiReadyAtMs) < 0) return;
+
+  // اعمال تاخیر روشن شدن پس از اتصال شبکه (در صورت تنظیم توسط کاربر)
+  if (startupDelayPending && (long)(now - startupPowerOnAtMs) >= 0) {
+    startupDelayPending = false;
+    finalizeRelayStartupOn();
+    syncLedMode();
+    if (relayState && ownerChatId[0] != '\0') {
+      notifyOnline("⚡ تاخیر وصل به پایان رسید و رله روشن شد");
+    }
+  }
+
+  // بررسی قطع خودکار رله در صورت قطع طولانی اینترنت/سرور بله (حتی با وای‌فای وصل)
+  if (offlineCutSec > 0 && relayState && !offlineCutTriggered &&
+      (now - botLastOkMs >= offlineCutSec * 1000UL)) {
+    offlineCutTriggered = true;
+    setRelay(false);
+  }
+
+  // محافظت در برابر خطای ممتد شبکه یا کمبود شدید رم
+  if (consecutiveBotErrors >= 60) {
+    safeRestart();
+  }
+  if (ESP.getFreeHeap() < 4000) {
+    safeRestart();
+  }
+
+  if (baleToken[0] == '\0') return;
+
+  // اگر در استارتاپ هنوز به بله وصل نشده بود، هر ۲.۵ ثانیه با getMe تلاش می‌کند (رله همچنان خاموش است!)
+  if (!botVerifiedOnline) {
+    if (now - lastBotCheckMs >= 2500UL) {
+      lastBotCheckMs = now;
+      bool netFail = false;
+      if (verifyBaleStartup(&netFail)) {
+        applyStartupPowerMode(now);
+        syncLedMode();
+        notifyOnline("🌐 ارتباط شبکه و ربات بله برقرار شد");
+      } else if (netFail) {
+        consecutiveBotErrors++;
+        syncLedMode();
+      }
+    }
+    return;
+  }
+
+  // اطلاع‌رسانی پس از وصل مجدد اینترنت در صورت قطع شدن قبلی
+  if (offlineCutTriggered) {
+    offlineCutTriggered = false;
+    notifyOnline("📡 ارتباط شبکه مجدداً برقرار شد (رله به علت قطعی طولانی شبکه قبلاً قطع شده بود؛ جهت وصل دکمه «🟢 روشن کردن» را بزنید)");
+  }
+
+  // دریافت فرمان‌ها از بله (با timeout=1 و Keep-Alive بدون خطای کاذب)
+  if (now - lastBotCheckMs >= 1800UL) {
+    lastBotCheckMs = now;
+    checkBaleUpdates();
+  }
+
+  // ارسال گزارش دوره‌ای خودکار (با پشتیبانی از ثانیه به ثانیه حتی هر ۱ ثانیه!)
+  handleAutoReportTask(now);
+}

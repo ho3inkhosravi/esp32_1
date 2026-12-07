@@ -1,0 +1,8 @@
+{
+  "name": "Remix SilentSho Pro — Hardware Blueprint \u0026 Architecture",
+  "description": "Interactive HTML wiring blueprint (1/2/3-phase), hardware pinout guide, commercial server \u0026 universal miner monitoring architecture, and persistent AI handoff log for SilentSho ESP32.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
