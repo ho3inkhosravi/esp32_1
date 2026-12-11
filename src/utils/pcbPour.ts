@@ -21,6 +21,9 @@ export interface PcbKeepoutZone {
   label: string;
 }
 
+const isHvCopperNet = (net: string): boolean =>
+  net.startsWith('SNUB_') || /^ZMPT\d+_[LN]$/.test(net) || net === 'REL_NO' || net === 'REL_COM' || net === 'REL_NC';
+
 function signedAreaRing(ring: [number, number][]): number {
   let area = 0;
   for (let i = 0; i < ring.length; i++) {
@@ -274,9 +277,16 @@ export function buildBottomGroundPour(
     buildRoundedRectRing(antZone.x, antZone.y, antZone.x + antZone.width, antZone.y + antZone.height, 0.8, 8),
   ]);
 
-  // 2. Right-Bottom 220VAC Snubber & COIL/SNUB HV Isolation Pocket (>= 4.5mm creepage)
-  const hvMinX = Math.min(design.hvIsolationLineX - 2.6, 121.5);
-  const hvMinY = Math.min(design.hvIsolationLineY - 0.7, 32.8);
+  // 2. Right-Bottom 220VAC Snubber & COIL/SNUB HV Isolation Pocket (>= 4.5mm creepage, derived dynamically)
+  const snubPads = design.pads.filter((p) => p.net.startsWith('SNUB_'));
+  const minSnubPadX = snubPads.length > 0
+    ? Math.min(...snubPads.map((p) => p.x - p.diameter / 2))
+    : design.hvIsolationLineX + 2.5;
+  const minSnubPadY = snubPads.length > 0
+    ? Math.min(...snubPads.map((p) => p.y - (p.height ?? p.diameter) / 2))
+    : design.hvIsolationLineY + 5.0;
+  const hvMinX = Math.max(0, Math.min(design.hvIsolationLineX - 2.3, minSnubPadX - 4.65));
+  const hvMinY = Math.max(0, Math.min(design.hvIsolationLineY - 0.5, minSnubPadY - 4.65));
   const hvZone: PcbKeepoutZone = {
     id: 'ko-hv-snubber',
     kind: 'hv_220v',
@@ -291,14 +301,30 @@ export function buildBottomGroundPour(
     buildRoundedRectRing(hvZone.x, hvZone.y, design.widthMm, design.heightMm, 1.0, 8),
   ]);
 
-  // 3. Bottom 220V AC Screw Terminal Bay (under ZMPT101B L/N and Relay NO/COM/NC)
+  // 3. Bottom 220V AC Screw Terminal Bay (computed dynamically from ZMPT L/N, Relay NO/COM/NC, and COIL/SNUB pads/terminals, keeping LV conn-5v grounded)
+  const hvTermComps = design.components.filter(
+    (c) => c.id.startsWith('conn-ac-') || c.id === 'conn-relay-out' || c.id === 'conn-snubber'
+  );
+  const hvTermPads = design.pads.filter((p) => isHvCopperNet(p.net) && !p.net.startsWith('SNUB_'));
+  const termMinX = hvTermComps.length > 0
+    ? Math.max(
+        0,
+        Math.min(
+          ...hvTermComps.map((c) => c.x),
+          ...(hvTermPads.length > 0 ? hvTermPads.map((p) => p.x - p.diameter / 2 - 4.75) : [999])
+        )
+      )
+    : 39.5;
+  const termStartY = hvTermPads.length > 0
+    ? Math.min(...hvTermPads.map((p) => p.y - (p.height ?? p.diameter) / 2)) - 4.75
+    : design.heightMm - 18.0;
   const termZone: PcbKeepoutZone = {
     id: 'ko-ac-terminal-bay',
     kind: 'terminal_bay',
-    x: 38.5,
-    y: 65.5,
-    width: Number((design.widthMm - 38.5).toFixed(2)),
-    height: Number((design.heightMm - 65.5).toFixed(2)),
+    x: Number(termMinX.toFixed(2)),
+    y: Number(termStartY.toFixed(2)),
+    width: Number((design.widthMm - termMinX).toFixed(2)),
+    height: Number((design.heightMm - termStartY).toFixed(2)),
     label: '220V TERMINAL KEEPOUT',
   };
   keepouts.push(termZone);
@@ -321,10 +347,10 @@ export function buildBottomGroundPour(
     exclusions.push([buildCircleRing(m.x, m.y, rHole, 40)]);
   }
 
-  // 5. Strict Isolation Moats around EVERY non-GND trace (SNUB_* gets >= 4.70mm HV halo)
+  // 5. Strict Isolation Moats around EVERY non-GND trace (220V HV nets get >= 4.70mm HV halo)
   for (const trace of design.traces) {
     if (trace.layer !== 'bottom' || trace.net === 'GND' || trace.points.length < 2) continue;
-    const moat = trace.net.startsWith('SNUB_') ? Math.max(4.7, isolationMm) : isolationMm;
+    const moat = isHvCopperNet(trace.net) ? Math.max(4.7, isolationMm) : isolationMm;
     const expandR = trace.width / 2 + moat;
     for (let s = 0; s < trace.points.length - 1; s++) {
       const a = trace.points[s];
@@ -356,14 +382,14 @@ export function buildBottomGroundPour(
       }
       continue;
     }
-    const moat = pad.net.startsWith('SNUB_') ? Math.max(4.7, isolationMm) : isolationMm;
+    const moat = isHvCopperNet(pad.net) ? Math.max(4.7, isolationMm) : isolationMm;
     exclusions.push(buildPadExpandedPolygon(pad, moat));
   }
 
   // 7. Also exclude non-GND teardrops so thickened junctions retain exact isolation clearance
   for (const trace of design.traces) {
     if (trace.layer !== 'bottom' || trace.net === 'GND' || trace.points.length < 2) continue;
-    const moat = trace.net.startsWith('SNUB_') ? Math.max(4.7, isolationMm) : isolationMm;
+    const moat = isHvCopperNet(trace.net) ? Math.max(4.7, isolationMm) : isolationMm;
     for (const pad of design.pads) {
       if (pad.net !== trace.net) continue;
       if (pad.layers !== 'both' && pad.layers !== 'bottom') continue;
@@ -476,7 +502,7 @@ export function buildFiberLaserAblationPolygons(
   const y0 = Math.min(dy(0), dy(design.heightMm));
   const y1 = Math.max(dy(0), dy(design.heightMm));
 
-  const fullBoard: Polygon = [buildRoundedRectRing(x0, y0, x1, y1, 2.0, 8)];
+  const fullBoard: Polygon = [buildRoundedRectRing(x0, y0, x1, y1, 2.0, 14)];
   const mergedCopper = safePolygonUnion(finalBottomCopperPolys);
   if (mergedCopper.length === 0) return [fullBoard];
 
@@ -598,7 +624,7 @@ export function verifyGroundPourDrc(
   // Check against all non-GND traces
   for (const tr of design.traces) {
     if (tr.layer !== 'bottom' || tr.net === 'GND' || tr.points.length < 2) continue;
-    const isHv = tr.net.startsWith('SNUB_');
+    const isHv = isHvCopperNet(tr.net);
     const minReq = isHv ? 4.5 : reqLvClearance;
     const padRadius = tr.width / 2;
     const searchMargin = minReq + padRadius + 0.5;
@@ -628,7 +654,7 @@ export function verifyGroundPourDrc(
   // Check against all non-GND pads (including NC pins)
   for (const pad of design.pads) {
     if ((pad.layers !== 'both' && pad.layers !== 'bottom') || pad.net === 'GND') continue;
-    const isHv = pad.net.startsWith('SNUB_');
+    const isHv = isHvCopperNet(pad.net);
     const minReq = isHv ? 4.5 : reqLvClearance;
     const padHalfW = pad.diameter / 2;
     const padHalfH = (pad.height ?? pad.diameter) / 2;

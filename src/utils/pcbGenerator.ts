@@ -51,7 +51,7 @@ export interface PcbComponentFootprint {
   y: number;
   width: number;
   height: number;
-  kind: 'esp32' | 'zmpt' | 'relay' | 'resistor' | 'cap' | 'terminal' | 'probe_header' | 'varistor';
+  kind: 'esp32' | 'zmpt' | 'relay' | 'resistor' | 'cap' | 'terminal' | 'probe_header' | 'varistor' | 'solder_pads';
   label: string;
   subLabel?: string;
   active: boolean;
@@ -74,6 +74,14 @@ export interface PcbDrcReport {
   minClearanceMm: number;
 }
 
+export interface PcbHeightZone {
+  id: string;
+  y: number;
+  height: number;
+  clearanceMm: number;
+  label: string;
+}
+
 export interface PcbDesign {
   layerMode: PcbLayerMode;
   espWidthMode: EspWidthMode;
@@ -81,12 +89,14 @@ export interface PcbDesign {
   voltageSenseMode: VoltageSenseMode;
   widthMm: number;
   heightMm: number;
+  enclosureOuterBottomY: number;
   areaCm2: number;
   pads: PcbPad[];
   traces: PcbTrace[];
   jumpers: PcbJumper[];
   components: PcbComponentFootprint[];
   alignmentMarks: PcbAlignmentMark[];
+  heightZones: PcbHeightZone[];
   keepoutAntennaRect: { x: number; y: number; width: number; height: number };
   hvIsolationLineY: number;
   hvIsolationLineX: number;
@@ -407,28 +417,29 @@ export function runPcbDrc(design: Omit<PcbDesign, 'drc'>): PcbDrcReport {
     }
   }
 
-  // 4) Enforce strict HV Snubber (220VAC) isolation >= 4.5mm from all LV copper & >= 2.0mm between SNUB nets
-  const isSnubNet = (net: string) => net.startsWith('SNUB_');
+  // 4) Enforce strict HV (220VAC: Snubber + ZMPT AC L/N + Relay NO/COM/NC) isolation >= 4.5mm from all LV copper & >= 1.65mm between HV nets
+  const isHvNet = (net: string) =>
+    net.startsWith('SNUB_') || /^ZMPT\d+_[LN]$/.test(net) || net === 'REL_NO' || net === 'REL_COM' || net === 'REL_NC';
   for (const padA of design.pads) {
-    if (!isSnubNet(padA.net)) continue;
+    if (!isHvNet(padA.net)) continue;
     for (const padB of design.pads) {
       if (padA.net === padB.net || padB.net === 'NC') continue;
       const d = distPadToPad(padA, padB);
-      const reqGap = isSnubNet(padB.net) ? 1.65 : 4.5;
+      const reqGap = isHvNet(padB.net) ? 1.65 : 4.5;
       if (d < reqGap) {
         shortCircuits.push(
-          `حریم ایمنی 220V اسنابر نقض شد: ${padA.id} (${padA.net}) تا ${padB.id} (${padB.net}) = ${d.toFixed(2)}mm`
+          `حریم ایمنی 220V نقض شد: ${padA.id} (${padA.net}) تا ${padB.id} (${padB.net}) = ${d.toFixed(2)}mm`
         );
       }
     }
     for (const tr of design.traces) {
       if (tr.net === padA.net) continue;
-      const reqGap = isSnubNet(tr.net) ? 1.65 : 4.5;
+      const reqGap = isHvNet(tr.net) ? 1.65 : 4.5;
       for (let s = 0; s < tr.points.length - 1; s++) {
         const d = distSegmentToPad(tr.points[s], tr.points[s + 1], tr.width, padA);
         if (d < reqGap) {
           shortCircuits.push(
-            `نزدیکی مسیر ${tr.id} (${tr.net}) به اسنابر 220V ${padA.id}: ${d.toFixed(2)}mm`
+            `نزدیکی مسیر ${tr.id} (${tr.net}) به بخش 220V ${padA.id}: ${d.toFixed(2)}mm`
           );
         }
       }
@@ -436,9 +447,9 @@ export function runPcbDrc(design: Omit<PcbDesign, 'drc'>): PcbDrcReport {
   }
 
   for (const trHv of design.traces) {
-    if (!isSnubNet(trHv.net)) continue;
+    if (!isHvNet(trHv.net)) continue;
     for (const padLv of design.pads) {
-      if (isSnubNet(padLv.net) || padLv.net === 'NC') continue;
+      if (isHvNet(padLv.net) || padLv.net === 'NC') continue;
       for (let s = 0; s < trHv.points.length - 1; s++) {
         const d = distSegmentToPad(trHv.points[s], trHv.points[s + 1], trHv.width, padLv);
         if (d < 4.5) {
@@ -450,7 +461,7 @@ export function runPcbDrc(design: Omit<PcbDesign, 'drc'>): PcbDrcReport {
     }
     for (const trOther of design.traces) {
       if (trOther.net === trHv.net) continue;
-      const reqGap = isSnubNet(trOther.net) ? 1.65 : 4.5;
+      const reqGap = isHvNet(trOther.net) ? 1.65 : 4.5;
       for (let sa = 0; sa < trHv.points.length - 1; sa++) {
         for (let sb = 0; sb < trOther.points.length - 1; sb++) {
           const d =
@@ -568,15 +579,15 @@ export function generatePcbDesign(options: {
   const isDivider = voltageSenseMode === '5v_divider';
   const isDouble = layerMode === 'double_layer';
 
-  // Single-Sided DIY-Friendly Architecture inside Fadak FB80005 (157 × 87 × 58 mm):
-  // - Compact drop-in board size 146.0 × 77.0 mm (4mm narrower & 3mm shorter than 150×80mm) for effortless fit on FB80005 floor:
-  //   * Signal traces: 1.30–1.40 mm (foolproof toner transfer & acid etching)
-  //   * Power/GND rails: 1.80–2.00 mm
-  //   * HV Snubber traces: 2.00–2.10 mm (>= 4.5 mm HV isolation)
-  //   * Elongated oval anti-burr pads + copper teardrops
-  //   * Strictly 2 diagonal corner mounting holes (M_TR & M_BL)
+  // Larger-than-box PCB for Fadak FB80005 (157 × 87 × 58 mm):
+  // - 146.0 × 89.0 mm board fits raw 150×100mm copper sheets AND 3 copies per A4 PDF
+  // - Enclosure bottom outer wall sits at y = 82.0 mm -> PCB protrudes +7.0 mm outside box (y = 82..89mm)
+  // - ALL tall modules (ESP32, ZMPT101B x3, Relay JQC3F, 1000uF, C_SNUB, RV1) sit centered inside the 5cm (y = 15..65mm) tall dome
+  // - ALL external I/O (5V IN, L1/N, L2/N, L3/N, RELAY NO/COM/NC, COIL/SNUB) exit via screw terminals mounted on the protruding apron (y = 85.0mm)
+  // - DS18B20 temperature sensor wires solder directly to 3 open pads (no connector)
   const widthMm = 146.0;
-  const heightMm = 77.0;
+  const heightMm = 89.0;
+  const enclosureOuterBottomY = 82.0;
 
   const pads: PcbPad[] = [];
   const traces: PcbTrace[] = [];
@@ -585,10 +596,10 @@ export function generatePcbDesign(options: {
 
   const viaOuterDiam = 3.4;
 
-  // ================= 1. ESP32-WROOM-32 CP2102 (LEFT, VERTICAL, MICRO-USB AT TOP BAY) =================
+  // ================= 1. ESP32-WROOM-32 CP2102 (CENTERED INSIDE 5CM TALL DOME y=15..65mm) =================
   const espLeftX = 6.0;
   const espRightX = Number((espLeftX + espRowSpacing).toFixed(2));
-  const espPin1Y = 8.0; // pin 19 at y = 53.72mm
+  const espPin1Y = 15.0; // pin 1 at y=15.0mm, pin 19 at y=60.72mm -> body & antenna strictly inside 5cm center dome
 
   const leftLabels = [
     'CLK', 'SD0', 'SD1', 'G15', 'G2', 'G0', 'G4', 'G16', 'G17', 'G5',
@@ -604,16 +615,16 @@ export function generatePcbDesign(options: {
   components.push({
     id: 'comp-esp32',
     name: 'ESP32 DevKit CP2102 (38-Pin)',
-    partNumber: `Row ${espWidthMode}mm × 45.72mm`,
+    partNumber: `Row ${espWidthMode}mm × 45.72mm (Center 5cm Tall Dome)`,
     x: espLeftX - 1.5,
-    y: 4.0,
+    y: 12.5,
     width: espRowSpacing + 3.0,
-    height: 55.0,
+    height: 51.5,
     kind: 'esp32',
-    label: 'ESP32 (MICRO-USB TOP)',
+    label: 'ESP32 (CENTER 5CM)',
     subLabel: `${espWidthMode}mm Pitch`,
     active: true,
-    isEdgeConnector: true,
+    isEdgeConnector: false,
   });
 
   leftLabels.forEach((lbl, idx) => {
@@ -667,39 +678,39 @@ export function generatePcbDesign(options: {
 
   const keepoutAntennaRect = {
     x: espLeftX + 2.5,
-    y: 49.5,
+    y: 55.5,
     width: espRowSpacing - 5.0,
-    height: 9.0,
+    height: 8.5,
   };
 
-  // ================= 2. TOP-RIGHT LOW-VOLTAGE BAY ABOVE SNUBBER (DS18B20 + R_TEMP 4.7k) =================
-  const dsDataX = 127.0;
-  const dsGndX = 129.54;
-  const ds3v3X = 132.08;
-  const dsY = 5.0;
+  // ================= 2. TOP-RIGHT LOW-VOLTAGE BAY (DS18B20 DIRECT SOLDER PADS - NO CONNECTOR + R_TEMP 4.7k) =================
+  const dsDataX = 126.5;
+  const dsGndX = 129.5;
+  const ds3v3X = 132.5;
+  const dsY = 4.5;
   components.push({
     id: 'conn-ds18b20',
-    name: 'کانکتور سنسور دمای DS18B20 (بالای بخش اسنابر · محفظه بالایی باکس FB80005)',
-    partNumber: '3P JST/Header · 2.54mm',
-    x: dsDataX - 1.8,
-    y: 1.4,
-    width: 8.7,
-    height: 6.2,
-    kind: 'probe_header',
-    label: 'DS18B20',
-    subLabel: 'DATA·GND·3V3',
+    name: 'پد لحیم مستقیم سیم‌های سنسور دمای DS18B20 (بدون کانکتور)',
+    partNumber: '3× Direct Wire Solder Pads · 3.0mm Pitch',
+    x: 124.7,
+    y: 2.4,
+    width: 9.6,
+    height: 4.2,
+    kind: 'solder_pads',
+    label: 'DS18B20 (SOLDER)',
+    subLabel: 'NO CONN · SOLDER WIRES',
     active: true,
-    isEdgeConnector: true,
+    isEdgeConnector: false,
   });
   pads.push(
-    { id: 'ds-data', x: dsDataX, y: dsY, diameter: 1.52, height: 2.55, drill: 1.0, net: 'DS18B20_DATA', shape: 'rect', layers: 'both', label: 'DATA' },
-    { id: 'ds-gnd', x: dsGndX, y: dsY, diameter: 1.52, height: 2.55, drill: 1.0, net: 'GND', shape: 'oval', layers: 'both', label: 'GND' },
-    { id: 'ds-3v3', x: ds3v3X, y: dsY, diameter: 1.52, height: 2.55, drill: 1.0, net: '3V3', shape: 'oval', layers: 'both', label: '3V3' }
+    { id: 'ds-data', x: dsDataX, y: dsY, diameter: 2.1, height: 2.1, drill: 1.05, net: 'DS18B20_DATA', shape: 'circle', layers: 'both', label: 'DATA' },
+    { id: 'ds-gnd', x: dsGndX, y: dsY, diameter: 2.1, height: 2.1, drill: 1.05, net: 'GND', shape: 'circle', layers: 'both', label: 'GND' },
+    { id: 'ds-3v3', x: ds3v3X, y: dsY, diameter: 2.1, height: 2.1, drill: 1.05, net: '3V3', shape: 'circle', layers: 'both', label: '3V3' }
   );
 
-  // R_TEMP 4.7kΩ horizontal Pull-Up directly below DS18B20 above Snubber (7.62mm pitch, >= 11mm HV isolation)
-  const rTempDataX = 127.0;
-  const rTemp3v3X = 134.62;
+  // R_TEMP 4.7kΩ horizontal Pull-Up directly below DS18B20 solder pads (7.62mm pitch)
+  const rTempDataX = 126.5;
+  const rTemp3v3X = 134.12;
   const rTempY = 9.5;
   components.push({
     id: 'res-temp-4k7',
@@ -707,7 +718,7 @@ export function generatePcbDesign(options: {
     partNumber: '1/4W Axial · 7.62mm',
     x: rTempDataX - 1.2,
     y: rTempY - 1.4,
-    width: 10.0,
+    width: 10.02,
     height: 2.8,
     kind: 'resistor',
     label: 'R_TEMP 4.7k',
@@ -715,91 +726,194 @@ export function generatePcbDesign(options: {
     bodyRect: { x1: rTempDataX, y1: rTempY, x2: rTemp3v3X, y2: rTempY },
   });
   pads.push(
-    { id: 'rtemp-p2', x: rTempDataX, y: rTempY, diameter: 2.25, height: 2.05, drill: 0.9, net: 'DS18B20_DATA', shape: 'oval', layers: 'both' },
-    { id: 'rtemp-p1', x: rTemp3v3X, y: rTempY, diameter: 2.25, height: 2.05, drill: 0.9, net: '3V3', shape: 'oval', layers: 'both' }
+    { id: 'rtemp-p2', x: rTempDataX, y: rTempY, diameter: 2.25, height: 2.05, drill: 0.9, net: 'DS18B20_DATA', shape: 'circle', layers: 'both' },
+    { id: 'rtemp-p1', x: rTemp3v3X, y: rTempY, diameter: 2.25, height: 2.05, drill: 0.9, net: '3V3', shape: 'circle', layers: 'both' }
   );
 
-  // ================= 3. BOTTOM 220V BAY (3x ZMPT101B + RELAY JQC3F + 4P COIL/SNUB — 2.0mm MODULE ASSEMBLY GAPS!) =================
+  // ================= 3. ZMPT101B x3 & RELAY INSIDE CENTER 5CM DOME + BRIDGE PADS + OUTSIDE-BOX TERMINALS =================
   const zmptSpecs = [
-    { idx: 1, xLeft: 40.5, phase: 'L1 / N', adcNet: 'ADC_L1', active: true },
-    { idx: 2, xLeft: 62.0, phase: 'L2 / N', adcNet: 'ADC_L2', active: activePhases >= 2 },
-    { idx: 3, xLeft: 83.5, phase: 'L3 / N', adcNet: 'ADC_L3', active: activePhases >= 3 },
+    { idx: 1, xLeft: 39.5, phase: 'L1 / N', adcNet: 'ADC_L1', active: true },
+    { idx: 2, xLeft: 61.3, phase: 'L2 / N', adcNet: 'ADC_L2', active: activePhases >= 2 },
+    { idx: 3, xLeft: 83.1, phase: 'L3 / N', adcNet: 'ADC_L3', active: activePhases >= 3 },
   ];
-  const zmptYTop = 26.9;
-  const zmptHdrY = 29.9; // ends at y = 76.4mm cleanly inside 77.0mm board bottom
+  const zmptYTop = 21.2;
+  const zmptHdrY = 24.2; // 49.5mm module stops cleanly at y = 70.7mm inside the center stepped dome!
+  const bridgeY = 75.8; // Short PCB bridge solder pads inside box terminal pocket (5mm clear of module bodies & >=5.9mm clear of LV)
+  const termY = 85.0; // Center of screw-terminal pads on protruding apron (y = 81.5 .. 89.0, outside y = 82.0mm FB80005 wall)
 
   const zmptCoords = zmptSpecs.map((z) => {
     const xVcc = Number((z.xLeft + 5.94).toFixed(2));
     const xOut = Number((z.xLeft + 8.48).toFixed(2));
     const xGnd1 = Number((z.xLeft + 11.02).toFixed(2));
     const xGnd2 = Number((z.xLeft + 13.56).toFixed(2));
+    const acLX = Number((z.xLeft + 7.21).toFixed(2));
+    const acNX = Number((z.xLeft + 12.29).toFixed(2));
 
-    components.push({
-      id: `mod-zmpt-${z.idx}`,
-      name: `ZMPT101B #${z.idx} (${z.phase})`,
-      partNumber: '4P Header Top · L/N Bottom Bay (19.5×49.5mm)',
-      x: z.xLeft,
-      y: zmptYTop,
-      width: 19.5,
-      height: 49.5,
-      kind: 'zmpt',
-      label: `ZMPT #${z.idx}`,
-      subLabel: z.phase,
-      active: z.active,
-      isEdgeConnector: true,
-    });
+    components.push(
+      {
+        id: `mod-zmpt-${z.idx}`,
+        name: `ZMPT101B #${z.idx} (${z.phase}) — بدنه در محفظه بلند وسط (19.5×49.5mm)`,
+        partNumber: '4P Header Top · Center 5cm Dome (y=21.2..70.7mm)',
+        x: z.xLeft,
+        y: zmptYTop,
+        width: 19.5,
+        height: 49.5,
+        kind: 'zmpt',
+        label: `ZMPT #${z.idx}`,
+        subLabel: z.phase,
+        active: z.active,
+        isEdgeConnector: false,
+      },
+      {
+        id: `conn-ac-l${z.idx}`,
+        name: `ترمینال پیچ‌خور برق فاز ${z.idx} (${z.phase}) بیرون از باکس`,
+        partNumber: 'KF301 / 2P-5.08mm · Outside FB80005 Wall (+7mm Apron)',
+        x: z.xLeft,
+        y: 81.5,
+        width: 19.5,
+        height: 7.5,
+        kind: 'terminal',
+        label: `L${z.idx} / N`,
+        subLabel: 'AC 220V IN',
+        active: z.active,
+        isEdgeConnector: true,
+      }
+    );
 
     const vccNet = z.active ? (isDivider ? '5V' : '3V3') : 'NC';
     const outNet = z.active ? (isDivider ? `ZMPT${z.idx}_OUT` : z.adcNet) : 'NC';
     const gndNet = z.active ? 'GND' : 'NC';
+    const acLNet = z.active ? `ZMPT${z.idx}_L` : 'NC';
+    const acNNet = z.active ? `ZMPT${z.idx}_N` : 'NC';
 
-    // Elongated vertical oval pads (1.52mm wide x 2.85mm tall): 1.02mm gap horizontally + strong anchor meat vertically
+    // Top 4P LV header pads + bottom AC bridge solder pads (y=75.8) + outside-box 5.08mm screw terminal pads (y=85.0)
     pads.push(
       { id: `z${z.idx}-vcc`, x: xVcc, y: zmptHdrY, diameter: 1.52, height: 2.85, drill: 0.95, net: vccNet, shape: 'rect', layers: 'both', label: 'VCC' },
       { id: `z${z.idx}-out`, x: xOut, y: zmptHdrY, diameter: 1.52, height: 2.85, drill: 0.95, net: outNet, shape: 'oval', layers: 'both', label: 'OUT' },
       { id: `z${z.idx}-gnd1`, x: xGnd1, y: zmptHdrY, diameter: 1.52, height: 2.85, drill: 0.95, net: gndNet, shape: 'oval', layers: 'both', label: 'GND' },
-      { id: `z${z.idx}-gnd2`, x: xGnd2, y: zmptHdrY, diameter: 1.52, height: 2.85, drill: 0.95, net: gndNet, shape: 'oval', layers: 'both', label: 'GND' }
+      { id: `z${z.idx}-gnd2`, x: xGnd2, y: zmptHdrY, diameter: 1.52, height: 2.85, drill: 0.95, net: gndNet, shape: 'oval', layers: 'both', label: 'GND' },
+      { id: `br-z${z.idx}-L`, x: acLX, y: bridgeY, diameter: 3.1, height: 3.4, drill: 1.25, net: acLNet, shape: 'rect', layers: 'both', label: 'L' },
+      { id: `br-z${z.idx}-N`, x: acNX, y: bridgeY, diameter: 3.1, height: 3.4, drill: 1.25, net: acNNet, shape: 'oval', layers: 'both', label: 'N' },
+      { id: `z${z.idx}-ac-l`, x: acLX, y: termY, diameter: 3.25, drill: 1.25, net: acLNet, shape: 'rect', layers: 'both', label: 'L' },
+      { id: `z${z.idx}-ac-n`, x: acNX, y: termY, diameter: 3.25, drill: 1.25, net: acNNet, shape: 'circle', layers: 'both', label: 'N' }
     );
 
-    return { ...z, xVcc, xOut, xGnd1, xGnd2 };
+    if (z.active) {
+      traces.push(
+        {
+          id: `t-ac-l${z.idx}`,
+          net: acLNet,
+          layer: 'bottom',
+          width: 1.7,
+          points: [
+            { x: acLX, y: bridgeY },
+            { x: acLX, y: termY },
+          ],
+        },
+        {
+          id: `t-ac-n${z.idx}`,
+          net: acNNet,
+          layer: 'bottom',
+          width: 1.7,
+          points: [
+            { x: acNX, y: bridgeY },
+            { x: acNX, y: termY },
+          ],
+        }
+      );
+    }
+
+    return { ...z, xVcc, xOut, xGnd1, xGnd2, acLX, acNX };
   });
 
-  // 3B. Relay JQC3F-05VDC-C Vertical (18.5 × 43.0mm, 2.0mm clear of ZMPT #3, 3P header TOP [IN·GND·VCC])
-  const relayXLeft = 105.0;
-  const relayYTop = 33.4; // ends at y = 76.4 flush with ZMPTs in bottom terminal bay
-  const relayHdrY = 36.4;
-  const relayInX = Number((relayXLeft + 6.71).toFixed(2)); // 112.61
-  const relayGndX = Number((relayXLeft + 9.25).toFixed(2)); // 115.15
-  const relayVccX = Number((relayXLeft + 11.79).toFixed(2)); // 117.69
+  // 3B. Relay JQC3F-05VDC-C (18.5 × 43.5mm inside 5cm dome, >= 2.3mm clear of ZMPT #3) + Outside-Box 3P NO/COM/NC Terminal
+  const relayXLeft = 104.9;
+  const relayYTop = 24.5; // 43.5mm long -> ends at y = 68.0mm inside center dome
+  const relayHdrY = 27.5;
+  const relayInX = Number((relayXLeft + 6.71).toFixed(2)); // 111.61
+  const relayGndX = Number((relayXLeft + 9.25).toFixed(2)); // 114.15
+  const relayVccX = Number((relayXLeft + 11.79).toFixed(2)); // 116.69
+  const relNoX = Number((relayXLeft + 4.17).toFixed(2)); // 109.07
+  const relComX = Number((relayXLeft + 9.25).toFixed(2)); // 114.15
+  const relNcX = Number((relayXLeft + 14.33).toFixed(2)); // 119.23
 
+  components.push(
+    {
+      id: 'mod-relay',
+      name: '5V Relay JQC3F-05VDC-C (بدنه در محفظه بلند وسط · 18.5×43.5mm)',
+      partNumber: '3P Header Top · Center 5cm Dome (y=24.5..68.0mm)',
+      x: relayXLeft,
+      y: relayYTop,
+      width: 18.5,
+      height: 43.5,
+      kind: 'relay',
+      label: 'RELAY JQC3F',
+      subLabel: '5V COIL · 10A',
+      active: true,
+      isEdgeConnector: false,
+    },
+    {
+      id: 'conn-relay-out',
+      name: 'ترمینال خروجی رله (NO / COM / NC) بیرون از باکس',
+      partNumber: 'KF301 / 3P-5.08mm · Outside FB80005 Wall',
+      x: relayXLeft,
+      y: 81.5,
+      width: 18.5,
+      height: 7.5,
+      kind: 'terminal',
+      label: 'RELAY OUT',
+      subLabel: 'NO · COM · NC',
+      active: true,
+      isEdgeConnector: true,
+    }
+  );
+  pads.push(
+    { id: 'rel-in', x: relayInX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: 'RELAY_IN', shape: 'oval', layers: 'both', label: 'IN' },
+    { id: 'rel-gnd', x: relayGndX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: 'GND', shape: 'oval', layers: 'both', label: 'GND' },
+    { id: 'rel-vcc', x: relayVccX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: '5V', shape: 'rect', layers: 'both', label: 'VCC' },
+    { id: 'br-rel-no', x: relNoX, y: bridgeY, diameter: 3.1, height: 3.4, drill: 1.25, net: 'REL_NO', shape: 'circle', layers: 'both', label: 'NO' },
+    { id: 'br-rel-com', x: relComX, y: bridgeY, diameter: 3.1, height: 3.4, drill: 1.25, net: 'REL_COM', shape: 'rect', layers: 'both', label: 'COM' },
+    { id: 'br-rel-nc', x: relNcX, y: bridgeY, diameter: 3.1, height: 3.4, drill: 1.25, net: 'REL_NC', shape: 'circle', layers: 'both', label: 'NC' },
+    { id: 'rel-out-no', x: relNoX, y: termY, diameter: 3.25, drill: 1.25, net: 'REL_NO', shape: 'circle', layers: 'both', label: 'NO' },
+    { id: 'rel-out-com', x: relComX, y: termY, diameter: 3.25, drill: 1.25, net: 'REL_COM', shape: 'rect', layers: 'both', label: 'COM' },
+    { id: 'rel-out-nc', x: relNcX, y: termY, diameter: 3.25, drill: 1.25, net: 'REL_NC', shape: 'circle', layers: 'both', label: 'NC' }
+  );
+  traces.push(
+    { id: 't-rel-no', net: 'REL_NO', layer: 'bottom', width: 1.7, points: [{ x: relNoX, y: bridgeY }, { x: relNoX, y: termY }] },
+    { id: 't-rel-com', net: 'REL_COM', layer: 'bottom', width: 1.7, points: [{ x: relComX, y: bridgeY }, { x: relComX, y: termY }] },
+    { id: 't-rel-nc', net: 'REL_NC', layer: 'bottom', width: 1.7, points: [{ x: relNcX, y: bridgeY }, { x: relNcX, y: termY }] }
+  );
+
+  // 3C. Outside-Box 5V DC Screw Terminal (conn-5v at Left Bottom Apron y = 81.5 .. 89.0)
+  const p5vPosX = 21.71;
+  const p5vGndX = 26.79;
   components.push({
-    id: 'mod-relay',
-    name: '5V Relay JQC3F-05VDC-C (NO/COM/NC Bottom Bay)',
-    partNumber: '3P Header Top · 18.5×43.0mm On-Board',
-    x: relayXLeft,
-    y: relayYTop,
-    width: 18.5,
-    height: 43.0,
-    kind: 'relay',
-    label: 'RELAY JQC3F',
-    subLabel: 'NO/COM/NC BOT',
+    id: 'conn-5v',
+    name: 'ترمینال تغذیه ورودی 5V DC (بیرون از باکس — جایگزین/موازی با Micro-USB)',
+    partNumber: 'KF301 / 2P-5.08mm · Outside FB80005 Wall (+7mm Apron)',
+    x: 18.0,
+    y: 81.5,
+    width: 12.5,
+    height: 7.5,
+    kind: 'terminal',
+    label: '5V IN',
+    subLabel: '+5V · GND',
     active: true,
     isEdgeConnector: true,
   });
   pads.push(
-    { id: 'rel-in', x: relayInX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: 'RELAY_IN', shape: 'oval', layers: 'both', label: 'IN' },
-    { id: 'rel-gnd', x: relayGndX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: 'GND', shape: 'oval', layers: 'both', label: 'GND' },
-    { id: 'rel-vcc', x: relayVccX, y: relayHdrY, diameter: 1.48, height: 2.85, drill: 0.95, net: '5V', shape: 'rect', layers: 'both', label: 'VCC' }
+    { id: 'p5v-in-pos', x: p5vPosX, y: termY, diameter: 3.25, drill: 1.25, net: '5V', shape: 'rect', layers: 'both', label: '+5V' },
+    { id: 'p5v-in-gnd', x: p5vGndX, y: termY, diameter: 3.25, drill: 1.25, net: 'GND', shape: 'circle', layers: 'both', label: 'GND' }
   );
 
-  // Decoupling Caps cleanly positioned horizontally above Relay (keeping upper-top channel 100% open)
-  const capGndX = Number((relayVccX - 6.2).toFixed(2)); // 111.49
-  const cap5vX = Number((relayVccX - 1.0).toFixed(2)); // 116.69 (leaves >=1.45mm clear left of right-side GND climb at x=120.2)
-  const capY = 25.0;
+  // Decoupling Caps inside FB80005 Center Tall Dome above Relay
+  const capGndX = 110.5;
+  const cap5vX = 115.7;
+  const capY = 18.2; // y = 12.95 .. 23.45 (fits inside upper step/center dome, 100uF ~20mm height)
   components.push({
     id: 'comp-cap1000',
-    name: 'خازن الکترولیتی 1000µF (تثبیت Micro-USB + رله)',
-    partNumber: 'Radial 5.2mm · Ø10.5mm',
+    name: 'خازن الکترولیتی 1000µF (در محفظه بلند وسط برای تثبیت تغذیه)',
+    partNumber: 'Radial 5.2mm · Ø10.5mm (5cm Center Bay)',
     x: Number((((capGndX + cap5vX) / 2) - 5.25).toFixed(2)),
     y: Number((capY - 5.25).toFixed(2)),
     width: 10.5,
@@ -814,7 +928,7 @@ export function generatePcbDesign(options: {
     { id: 'cap-plus', x: cap5vX, y: capY, diameter: 2.9, drill: 1.1, net: '5V', shape: 'rect', layers: 'both', label: '+' }
   );
 
-  const chfY = 17.5;
+  const chfY = 11.8;
   components.push({
     id: 'comp-cap100n',
     name: 'خازن سرامیکی اختیاری 100nF (ضدنویز فرکانس بالا)',
@@ -834,9 +948,9 @@ export function generatePcbDesign(options: {
   );
 
   // Optional Relay Pull-Down 4.7kΩ (G23 -> GND) cleanly below Relay Header
-  const rRelPadInX = Number((relayGndX - 7.62).toFixed(2)); // 107.53
-  const rRelPadGndX = relayGndX; // 115.15
-  const rRelY = 42.9;
+  const rRelPadInX = Number((relayGndX - 7.62).toFixed(2)); // 106.53
+  const rRelPadGndX = relayGndX; // 114.15
+  const rRelY = 35.0;
   components.push({
     id: 'res-relay-pd',
     name: 'مقاومت اختیاری 4.7kΩ Pull-Down رله',
@@ -855,15 +969,15 @@ export function generatePcbDesign(options: {
     { id: 'rrel-gnd', x: rRelPadGndX, y: rRelY, diameter: 2.45, drill: 0.9, net: 'GND', shape: 'circle', layers: 'both' }
   );
 
-  // ================= 4. RIGHT HV 220VAC SNUBBER & 4P COIL/SNUB ZONE (SHIFTED RIGHT & COMPACT y=39..69.1, >= 4.5mm ISOLATION) =================
-  const cSnubM15x = 127.4;
-  const cSnubM10x = 132.4;
-  const cSnubAx = 142.4;
-  const cSnubY = 39.0;
+  // ================= 4. RIGHT HV 220VAC SNUBBER (INSIDE 5CM DOME) & OUTSIDE-BOX 4P COIL/SNUB TERMINAL =================
+  const cSnubM15x = 128.2;
+  const cSnubM10x = 133.2;
+  const cSnubAx = 143.2;
+  const cSnubY = 38.5;
   components.push({
     id: 'comp-snub-cap',
     name: 'خازن زرد مکعبی X2 104K (100nF 275/310VAC)',
-    partNumber: 'Dual Pitch 10mm / 15mm',
+    partNumber: 'Dual Pitch 10mm / 15mm (Center 5cm Dome)',
     x: cSnubM15x - 1.5,
     y: cSnubY - 2.9,
     width: 18.0,
@@ -880,16 +994,16 @@ export function generatePcbDesign(options: {
   );
 
   // RV1: Blue Disc Varistor 14D431K (7.5mm radial pitch, 275VAC)
-  const rvAx = 135.0;
-  const rvBx = 142.5;
-  const rvY = 48.5;
+  const rvAx = 135.7;
+  const rvBx = 143.2;
+  const rvY = 48.0;
   components.push({
     id: 'comp-snub-mov',
     name: 'وریستور دیسکی آبی 14D431K (حفاظت جرقه 275VAC)',
-    partNumber: '14D431K · 7.5mm Pitch',
-    x: 131.2,
+    partNumber: '14D431K · 7.5mm Pitch (Center 5cm Dome)',
+    x: 131.9,
     y: rvY - 2.4,
-    width: 14.3,
+    width: 14.1,
     height: 4.8,
     kind: 'varistor',
     label: 'RV1 14D431K',
@@ -902,13 +1016,13 @@ export function generatePcbDesign(options: {
   );
 
   // R_SNUB: 100Ω 1W / 2W Damping Resistor (15.4mm compact horizontal pitch)
-  const rSnubMidX = 127.4;
-  const rSnubBX = 142.8;
+  const rSnubMidX = 128.2;
+  const rSnubBX = 143.6;
   const rSnubY = 57.5;
   components.push({
     id: 'comp-snub-res',
     name: 'مقاومت اسنابر 100Ω (1W یا 2W قهوه‌ای-مشکی-قهوه‌ای)',
-    partNumber: 'Axial 15.4mm Flat (1W/2W)',
+    partNumber: 'Axial 15.4mm Flat (Center 5cm Dome)',
     x: rSnubMidX - 1.5,
     y: rSnubY - 2.4,
     width: 18.4,
@@ -924,20 +1038,20 @@ export function generatePcbDesign(options: {
     { id: 'rsnub-b', x: rSnubBX, y: rSnubY, diameter: 3.3, drill: 1.05, net: 'SNUB_B', shape: 'circle', layers: 'both' }
   );
 
-  // 4P 5.08mm KF301 Terminal Block along BOTTOM EDGE (y = 64.9..76.4 flush with ZMPT & Relay)
-  const snubTermY = 69.1;
-  const snubNoX = 127.4;
-  const snubA1X = 132.48;
-  const snubA2X = 137.56;
-  const snubNX = 142.64;
+  // 4P 5.08mm Screw Terminal on Protruding Apron (y = 81.5 .. 89.0, pads at y = 85.0 outside FB80005 wall)
+  const snubTermY = termY;
+  const snubNoX = 128.2;
+  const snubA1X = 133.28;
+  const snubA2X = 138.36;
+  const snubNX = 143.44;
   components.push({
     id: 'conn-snubber',
-    name: 'ترمینال ۴پین کنتاکتور و اسنابر (لبه پایین برای دسترسی داخل باکس FB80005)',
-    partNumber: 'KF301 4P · 5.08mm HV Bottom Bay',
+    name: 'ترمینال ۴پین کنتاکتور و اسنابر بیرون از باکس (NO · A1 · A2 · N)',
+    partNumber: 'KF301 / 4P-5.08mm · Outside FB80005 Wall (+7mm Apron)',
     x: snubNoX - 2.2,
-    y: 64.9,
+    y: 81.5,
     width: 19.64,
-    height: 11.5,
+    height: 7.5,
     kind: 'terminal',
     label: 'COIL / SNUB',
     subLabel: 'NO·A1·A2·N',
@@ -951,10 +1065,10 @@ export function generatePcbDesign(options: {
     { id: 'snub-n-in', x: snubNX, y: snubTermY, diameter: 3.35, drill: 1.25, net: 'SNUB_B', shape: 'circle', layers: 'both', label: 'N' }
   );
 
-  // ================= 5. VERTICAL 4.7kΩ VOLTAGE DIVIDERS ABOVE ZMPTs (y = 19.80 .. 27.42) =================
-  const divTopY = 19.8;
-  const divBotY = 27.42;
-  const supplyRailY = 23.61; // Exact midpoint under 7.62mm axial resistor bodies -> >= 1.9mm clear gap on both sides!
+  // ================= 5. VERTICAL 4.7kΩ VOLTAGE DIVIDERS ABOVE ZMPTs (y = 12.80 .. 20.42) =================
+  const divTopY = 12.8;
+  const divBotY = 20.42;
+  const supplyRailY = 16.61; // Midpoint under 7.62mm axial resistor bodies
 
   if (isDivider) {
     zmptCoords.forEach((z) => {
@@ -998,7 +1112,7 @@ export function generatePcbDesign(options: {
 
   // ================= 6. CLEAN WIDE-CLEARANCE COPPER TRACES (DIY TONER & LASER STENCIL OPTIMIZED) =================
 
-  // 6A. SNUBBER + CONTACTOR HV TRACES (1.75-1.80mm thick HV buses, >= 4.5mm from LV, >= 2.0mm internal HV gap)
+  // 6A. SNUBBER + CONTACTOR HV TRACES (1.75-1.80mm thick HV buses, >= 4.5mm from LV, >= 1.65mm internal HV gap)
   traces.push(
     {
       id: 't-snub-mid',
@@ -1018,10 +1132,10 @@ export function generatePcbDesign(options: {
       width: 1.8,
       points: [
         { x: cSnubAx, y: cSnubY },
-        { x: 136.4, y: 43.8 },
+        { x: 137.0, y: 43.2 },
         { x: rvAx, y: rvY },
-        { x: rvAx, y: 63.2 },
-        { x: snubA1X, y: 63.2 },
+        { x: rvAx, y: 74.0 },
+        { x: snubA1X, y: 74.0 },
         { x: snubA1X, y: snubTermY },
         { x: snubNoX, y: snubTermY },
       ],
@@ -1035,19 +1149,19 @@ export function generatePcbDesign(options: {
         { x: rvBx, y: rvY },
         { x: rSnubBX, y: rvY },
         { x: rSnubBX, y: rSnubY },
-        { x: rSnubBX, y: 63.2 },
-        { x: snubNX, y: 63.2 },
+        { x: rSnubBX, y: 74.0 },
+        { x: snubNX, y: 74.0 },
         { x: snubNX, y: snubTermY },
         { x: snubA2X, y: snubTermY },
       ],
     }
   );
 
-  // 6B. ADC LINES (G34->L1, G35->L2, G32->L3) — SPREAD WIDE ACROSS UPPER CORRIDOR (y=11.2 / 15.5 / 19.8)
+  // 6B. ADC LINES (G34->L1, G35->L2, G32->L3) — CLEAN UPPER CORRIDORS (y=7.6 / 10.2 / 12.8)
   const adcSpecs = [
-    { z: zmptCoords[0], espY: pinY(15), dropX: Number((espRightX + 8.05).toFixed(2)), railY: divTopY, active: true },
-    { z: zmptCoords[1], espY: pinY(14), dropX: Number((espRightX + 5.55).toFixed(2)), railY: 15.5, active: activePhases >= 2 },
-    { z: zmptCoords[2], espY: pinY(13), dropX: Number((espRightX + 3.05).toFixed(2)), railY: 11.2, active: activePhases >= 3 },
+    { z: zmptCoords[0], espY: pinY(15), dropX: Number((espRightX + 7.6).toFixed(2)), railY: divTopY, active: true },
+    { z: zmptCoords[1], espY: pinY(14), dropX: Number((espRightX + 5.3).toFixed(2)), railY: 10.2, active: activePhases >= 2 },
+    { z: zmptCoords[2], espY: pinY(13), dropX: Number((espRightX + 3.0).toFixed(2)), railY: 7.6, active: activePhases >= 3 },
   ];
 
   adcSpecs.forEach((a) => {
@@ -1103,10 +1217,10 @@ export function generatePcbDesign(options: {
         ],
       });
     } else {
-      // 1-Layer 3.3V Direct: 7.62mm JZi jumper bridges cleanly over the 3.3V ZMPT supply rail (y = 23.31)
+      const jzTopY = Number((divTopY + 0.35).toFixed(2));
       pads.push(
         { id: `pad-jz${a.z.idx}-a`, x: a.z.xOut, y: divBotY, diameter: 1.9, height: 2.55, drill: 0.9, net: a.z.adcNet, shape: 'oval', layers: 'both', label: `JZ${a.z.idx}` },
-        { id: `pad-jz${a.z.idx}-b`, x: a.z.xOut, y: divTopY, diameter: 2.35, drill: 0.9, net: a.z.adcNet, shape: 'circle', layers: 'both', label: `JZ${a.z.idx}` }
+        { id: `pad-jz${a.z.idx}-b`, x: a.z.xOut, y: jzTopY, diameter: 2.35, drill: 0.9, net: a.z.adcNet, shape: 'circle', layers: 'both', label: `JZ${a.z.idx}` }
       );
       jumpers.push({
         id: `JZ${a.z.idx}`,
@@ -1114,8 +1228,8 @@ export function generatePcbDesign(options: {
         x1: a.z.xOut,
         y1: divBotY,
         x2: a.z.xOut,
-        y2: divTopY,
-        label: `جامپر 7.62mm خروجی ZMPT #${a.z.idx} (حالت 3.3V مستقیم)`,
+        y2: jzTopY,
+        label: `جامپر 7.27mm خروجی ZMPT #${a.z.idx} (حالت 3.3V مستقیم)`,
       });
       traces.push(
         {
@@ -1134,7 +1248,7 @@ export function generatePcbDesign(options: {
           layer: 'bottom',
           width: 1.35,
           points: [
-            { x: a.z.xOut, y: divTopY },
+            { x: a.z.xOut, y: jzTopY },
             { x: a.z.xOut, y: a.railY },
             { x: a.dropX, y: a.railY },
             { x: a.dropX, y: a.espY },
@@ -1145,8 +1259,8 @@ export function generatePcbDesign(options: {
     }
   });
 
-  // 6C. DS18B20 DATA (G4 L-7 -> Left Outer Border x=2.4 -> Very Top Corridor y=2.2 -> DS18B20 DATA -> R_TEMP)
-  const topDsDataY = 2.2;
+  // 6C. DS18B20 DATA (G4 L-7 -> Left Outer Border x=2.4 -> Very Top Corridor y=1.8 -> DS18B20 Solder Pad -> R_TEMP)
+  const topDsDataY = 1.8;
   traces.push({
     id: 't-g4-left-ds',
     net: 'DS18B20_DATA',
@@ -1162,28 +1276,135 @@ export function generatePcbDesign(options: {
     ],
   });
 
-  // 6D. RELAY IN (G23 L-18 -> Left/Bottom Outer Border x=2.4, y=64.5 -> R_REL -> Relay IN) — 0 JUMPERS EVEN IN 1L!
-  traces.push({
-    id: 't-relay-in-bottom',
-    net: 'RELAY_IN',
-    layer: 'bottom',
-    width: 1.4,
-    points: [
-      { x: espLeftX, y: pinY(18) },
-      { x: 2.4, y: pinY(18) },
-      { x: 2.4, y: 64.5 },
-      { x: rRelPadInX, y: 64.5 },
-      { x: rRelPadInX, y: rRelY },
-      { x: relayInX, y: 39.6 },
-      { x: relayInX, y: relayHdrY },
-    ],
-  });
-
-  // 6E. 5V POWER BUS (Thick 1.70mm main bus exiting V5 -> y=6.8 open corridor -> 100nF + 1000uF -> Relay VCC + ZMPTs)
-  const bus5vY = 6.8;
-  const zmpt5vDropX = 103.5;
-  const bus5vTurnX = Number((espRightX + 3.2).toFixed(2));
+  // 6D. RELAY IN (G23 L-18 -> Left/Bottom Border x=2.4, y=68.1 -> Jumper/Via over conn-5v GND leg -> R_REL -> Relay IN)
+  const relJumpA = { x: 23.0, y: 68.1 };
+  const relJumpB = { x: 31.1, y: 68.1 };
+  if (isDouble) {
+    pads.push(
+      { id: 'via-rel-a', x: relJumpA.x, y: relJumpA.y, diameter: 3.2, drill: 1.0, net: 'RELAY_IN', shape: 'circle', layers: 'both', label: 'VIA' },
+      { id: 'via-rel-b', x: relJumpB.x, y: relJumpB.y, diameter: 3.2, drill: 1.0, net: 'RELAY_IN', shape: 'circle', layers: 'both', label: 'VIA' }
+    );
+    traces.push({
+      id: 't-relay-top-bridge',
+      net: 'RELAY_IN',
+      layer: 'top',
+      width: 1.3,
+      points: [relJumpA, relJumpB],
+    });
+  } else {
+    pads.push(
+      { id: 'pad-jrel-a', x: relJumpA.x, y: relJumpA.y, diameter: 2.45, drill: 0.95, net: 'RELAY_IN', shape: 'circle', layers: 'both', label: 'J_REL' },
+      { id: 'pad-jrel-b', x: relJumpB.x, y: relJumpB.y, diameter: 2.45, drill: 0.95, net: 'RELAY_IN', shape: 'circle', layers: 'both', label: 'J_REL' }
+    );
+    jumpers.push({
+      id: 'J_REL',
+      net: 'RELAY_IN',
+      x1: relJumpA.x,
+      y1: relJumpA.y,
+      x2: relJumpB.x,
+      y2: relJumpB.y,
+      label: 'جامپر کوتاه فرمان رله (از روی خط GND ترمینال 5V IN)',
+    });
+  }
   traces.push(
+    {
+      id: 't-relay-in-esp',
+      net: 'RELAY_IN',
+      layer: 'bottom',
+      width: 1.35,
+      points: [
+        { x: espLeftX, y: pinY(18) },
+        { x: 2.4, y: pinY(18) },
+        { x: 2.4, y: 68.1 },
+        relJumpA,
+      ],
+    },
+    {
+      id: 't-relay-in-bottom',
+      net: 'RELAY_IN',
+      layer: 'bottom',
+      width: 1.35,
+      points: [
+        relJumpB,
+        { x: 104.2, y: 68.1 },
+        { x: 104.2, y: rRelY },
+        { x: rRelPadInX, y: rRelY },
+        { x: relayInX, y: 31.2 },
+        { x: relayInX, y: relayHdrY },
+      ],
+    }
+  );
+
+  // 6E. 5V POWER BUS (conn-5v Screw Terminal + V5 Pin 1 -> Top Corridor y=4.6 -> 100nF & 1000uF -> Relay VCC + ZMPTs)
+  const bus5vY = 4.6;
+  const zmpt5vDropX = 103.5;
+  const v5EntryX = Number((espRightX - 3.6).toFixed(2));
+  const v5TapA = { x: 18.0, y: 72.0 };
+
+  if (isDouble) {
+    const v5TapB = { x: 21.5, y: 11.0 };
+    pads.push(
+      { id: 'via-5v-a', x: v5TapA.x, y: v5TapA.y, diameter: 3.3, drill: 1.0, net: '5V', shape: 'circle', layers: 'both', label: 'VIA' },
+      { id: 'via-5v-b', x: v5TapB.x, y: v5TapB.y, diameter: 3.3, drill: 1.0, net: '5V', shape: 'circle', layers: 'both', label: 'VIA' }
+    );
+    traces.push(
+      {
+        id: 't-5v-top-bridge',
+        net: '5V',
+        layer: 'top',
+        width: 1.4,
+        points: [
+          v5TapA,
+          { x: 18.0, y: 66.2 },
+          { x: 2.4, y: 66.2 },
+          { x: 2.4, y: 11.0 },
+          v5TapB,
+        ],
+      },
+      {
+        id: 't-5v-via-to-esp',
+        net: '5V',
+        layer: 'bottom',
+        width: 1.65,
+        points: [v5TapB, { x: 21.5, y: pinY(1) }, { x: v5EntryX, y: pinY(1) }],
+      }
+    );
+  } else {
+    const j5vB = { x: 21.5, y: 22.0 };
+    pads.push(
+      { id: 'pad-j5v-a', x: v5TapA.x, y: v5TapA.y, diameter: 2.6, drill: 0.95, net: '5V', shape: 'circle', layers: 'both', label: 'J5V' },
+      { id: 'pad-j5v-b', x: j5vB.x, y: j5vB.y, diameter: 2.5, drill: 0.95, net: '5V', shape: 'circle', layers: 'both', label: 'J5V' }
+    );
+    jumpers.push({
+      id: 'J5V',
+      net: '5V',
+      x1: v5TapA.x,
+      y1: v5TapA.y,
+      x2: j5vB.x,
+      y2: j5vB.y,
+      label: 'جامپر تغذیه +5V از ترمینال 5V IN بیرون باکس به ریل V5 (زیر سوکت ESP32)',
+    });
+    traces.push({
+      id: 't-5v-jmp-to-esp',
+      net: '5V',
+      layer: 'bottom',
+      width: 1.65,
+      points: [j5vB, { x: 21.5, y: pinY(1) }, { x: v5EntryX, y: pinY(1) }],
+    });
+  }
+
+  traces.push(
+    {
+      id: 't-5v-term-in',
+      net: '5V',
+      layer: 'bottom',
+      width: 1.7,
+      points: [
+        { x: p5vPosX, y: termY },
+        { x: 18.0, y: 78.0 },
+        v5TapA,
+      ],
+    },
     {
       id: 't-5v-main-bus',
       net: '5V',
@@ -1191,8 +1412,8 @@ export function generatePcbDesign(options: {
       width: 1.7,
       points: [
         { x: espRightX, y: pinY(1) },
-        { x: bus5vTurnX, y: pinY(1) },
-        { x: Number((bus5vTurnX + 1.4).toFixed(2)), y: bus5vY },
+        { x: v5EntryX, y: pinY(1) },
+        { x: v5EntryX, y: bus5vY },
         { x: cap5vX, y: bus5vY },
         { x: cap5vX, y: chfY },
         { x: cap5vX, y: capY },
@@ -1205,7 +1426,7 @@ export function generatePcbDesign(options: {
       width: 1.45,
       points: [
         { x: cap5vX, y: capY },
-        { x: relayVccX, y: 28.0 },
+        { x: relayVccX, y: 22.8 },
         { x: relayVccX, y: relayHdrY },
       ],
     }
@@ -1238,9 +1459,9 @@ export function generatePcbDesign(options: {
     });
   }
 
-  // 6F. 3.3V SUPPLY — ONLY 1 SINGLE WIRE JUMPER IN 1-LAYER MODE (ESP32 3V3 -> R_TEMP 3V3 / DS18B20 3V3)
+  // 6F. 3.3V SUPPLY (ESP32 3V3 -> R_TEMP 3V3 / DS18B20 3V3 + optional ZMPT 3V3 direct)
   const j3v3EspPad = { x: Number((espRightX + 3.6).toFixed(2)), y: pinY(19) };
-  const j3v3TopPad = { x: rTemp3v3X, y: 13.5 };
+  const j3v3TopPad = { x: 139.0, y: rTempY };
 
   if (isDouble) {
     pads.push(
@@ -1277,16 +1498,18 @@ export function generatePcbDesign(options: {
         width: 1.25,
         points: [
           j3v3EspPad,
-          { x: Number((espRightX + 6.5).toFixed(2)), y: 48.0 },
-          { x: Number((espRightX + 6.5).toFixed(2)), y: 12.5 },
-          { x: j3v3TopPad.x, y: 12.5 },
+          { x: Number((espRightX + 6.5).toFixed(2)), y: 50.0 },
+          { x: Number((espRightX + 6.5).toFixed(2)), y: 7.0 },
+          { x: 120.5, y: 7.0 },
+          { x: 120.5, y: 13.2 },
+          { x: j3v3TopPad.x, y: 13.2 },
           j3v3TopPad,
         ],
       });
     } else {
       const zVias = zmptCoords
         .filter((z) => z.active)
-        .map((z) => ({ idx: z.idx, x: Number((z.xVcc - 1.4).toFixed(2)), xVcc: z.xVcc, y: 24.8 }));
+        .map((z) => ({ idx: z.idx, x: Number((z.xVcc - 0.85).toFixed(2)), xVcc: z.xVcc, y: 19.8 }));
 
       zVias.forEach((zv) => {
         pads.push({
@@ -1310,9 +1533,9 @@ export function generatePcbDesign(options: {
         width: 1.25,
         points: [
           j3v3EspPad,
-          { x: Number((espRightX + 6.5).toFixed(2)), y: 48.0 },
-          { x: Number((espRightX + 6.5).toFixed(2)), y: 12.5 },
-          { x: zVias[0].x, y: 12.5 },
+          { x: Number((espRightX + 6.5).toFixed(2)), y: 50.0 },
+          { x: Number((espRightX + 6.5).toFixed(2)), y: 7.0 },
+          { x: zVias[0].x, y: 7.0 },
           { x: zVias[0].x, y: zVias[0].y },
         ],
       });
@@ -1337,8 +1560,10 @@ export function generatePcbDesign(options: {
         width: 1.25,
         points: [
           { x: lastZVia.x, y: lastZVia.y },
-          { x: lastZVia.x, y: 12.5 },
-          { x: j3v3TopPad.x, y: 12.5 },
+          { x: lastZVia.x, y: 7.0 },
+          { x: 120.5, y: 7.0 },
+          { x: 120.5, y: 13.2 },
+          { x: j3v3TopPad.x, y: 13.2 },
           j3v3TopPad,
         ],
       });
@@ -1351,7 +1576,7 @@ export function generatePcbDesign(options: {
           width: 1.15,
           points: [
             { x: zv.x, y: zv.y },
-            { x: zv.xVcc, y: 26.2 },
+            { x: zv.xVcc, y: 21.8 },
             { x: zv.xVcc, y: zmptHdrY },
           ],
         });
@@ -1369,7 +1594,7 @@ export function generatePcbDesign(options: {
       y1: j3v3EspPad.y,
       x2: j3v3TopPad.x,
       y2: j3v3TopPad.y,
-      label: 'تک‌جامپر روکش‌دار 3.3V از پایه 3V3 برد ESP32 مستقیم به مقاومت R_TEMP و سنسور DS18B20',
+      label: 'جامپر روکش‌دار 3.3V از پایه 3V3 برد ESP32 مستقیم به مقاومت R_TEMP و پد لحیم DS18B20',
     });
     traces.push(
       {
@@ -1394,8 +1619,8 @@ export function generatePcbDesign(options: {
     );
 
     if (!isDivider) {
-      const j3v3ZA = { x: j3v3EspPad.x, y: 50.6 };
-      const j3v3ZB = { x: Number((zmptCoords[0].xVcc - 1.3).toFixed(2)), y: supplyRailY };
+      const j3v3ZA = { x: j3v3EspPad.x, y: 54.0 };
+      const j3v3ZB = { x: Number((zmptCoords[0].xVcc - 0.85).toFixed(2)), y: supplyRailY };
       pads.push(
         { id: 'pad-j3v3z-a', x: j3v3ZA.x, y: j3v3ZA.y, diameter: 2.45, drill: 0.95, net: '3V3', shape: 'circle', layers: 'both', label: 'J_3V3_Z' },
         { id: 'pad-j3v3z-b', x: j3v3ZB.x, y: j3v3ZB.y, diameter: 2.35, drill: 0.95, net: '3V3', shape: 'circle', layers: 'both', label: 'J_3V3_Z' }
@@ -1444,12 +1669,11 @@ export function generatePcbDesign(options: {
     }
   }
 
-  // 6G. CONTINUOUS 0-JUMPER THICK STAR GROUND BUS (1.35-1.65mm feeding connected GND Copper Pour)
-  const botGndY = 33.15;
-  const espBellyGndX = Number((espLeftX + 11.2).toFixed(2));
-  const espLowerGndX = Number((espLeftX + 3.8).toFixed(2));
-  const gndBotTurnX = Number((espRightX + 9.0).toFixed(2));
-  const gndRightClimbX = 120.35;
+  // 6G. CONTINUOUS 0-JUMPER THICK STAR GROUND BUS (1.35-1.70mm feeding connected GND Copper Pour & conn-5v GND)
+  const botGndY = 30.8;
+  const espBellyGndX = Number((espLeftX + 8.0).toFixed(2)); // 14.0
+  const espLowerGndX = Number((espLeftX + 3.8).toFixed(2)); // 9.8
+  const gndRightClimbX = 121.2;
 
   traces.push(
     {
@@ -1462,9 +1686,9 @@ export function generatePcbDesign(options: {
         { x: espBellyGndX, y: pinY(6) },
         { x: espBellyGndX, y: pinY(13) },
         { x: espLeftX, y: pinY(13) },
-        { x: Number((espLeftX + 6.5).toFixed(2)), y: pinY(13) },
-        { x: Number((espLeftX + 6.5).toFixed(2)), y: 47.7 },
-        { x: espLowerGndX, y: 47.7 },
+        { x: Number((espLeftX + 6.2).toFixed(2)), y: pinY(13) },
+        { x: Number((espLeftX + 6.2).toFixed(2)), y: 50.2 },
+        { x: espLowerGndX, y: 50.2 },
         { x: espLowerGndX, y: pinY(19) },
         { x: espLeftX, y: pinY(19) },
       ],
@@ -1476,11 +1700,19 @@ export function generatePcbDesign(options: {
       width: 1.65,
       points: [
         { x: espLowerGndX, y: pinY(19) },
-        { x: espLowerGndX, y: 59.5 },
-        { x: gndBotTurnX, y: 59.5 },
-        { x: gndBotTurnX, y: 48.0 },
-        { x: zmptCoords[0].xGnd1, y: 48.0 },
+        { x: espLowerGndX, y: 64.45 },
+        { x: zmptCoords[0].xGnd1, y: 64.45 },
         { x: zmptCoords[0].xGnd1, y: botGndY },
+      ],
+    },
+    {
+      id: 't-gnd-5v-conn',
+      net: 'GND',
+      layer: 'bottom',
+      width: 1.7,
+      points: [
+        { x: p5vGndX, y: termY },
+        { x: p5vGndX, y: 64.45 },
       ],
     },
     {
@@ -1490,7 +1722,9 @@ export function generatePcbDesign(options: {
       width: 1.55,
       points: [
         { x: zmptCoords[0].xGnd1, y: botGndY },
-        { x: relayGndX, y: botGndY },
+        { x: 100.8, y: botGndY },
+        { x: 100.8, y: 22.8 },
+        { x: capGndX, y: 22.8 },
       ],
     },
     {
@@ -1501,7 +1735,9 @@ export function generatePcbDesign(options: {
       points: [
         { x: capGndX, y: chfY },
         { x: capGndX, y: capY },
-        { x: capGndX, y: botGndY },
+        { x: capGndX, y: 22.8 },
+        { x: relayGndX, y: 22.8 },
+        { x: relayGndX, y: relayHdrY },
       ],
     },
     {
@@ -1510,14 +1746,12 @@ export function generatePcbDesign(options: {
       layer: 'bottom',
       width: 1.45,
       points: [
-        { x: relayGndX, y: botGndY },
         { x: relayGndX, y: relayHdrY },
+        { x: relayGndX, y: botGndY },
         { x: rRelPadGndX, y: rRelY },
         { x: gndRightClimbX, y: rRelY },
-        { x: gndRightClimbX, y: 14.5 },
-        { x: 130.6, y: 14.5 },
-        { x: 130.6, y: 10.5 },
-        { x: dsGndX, y: 8.2 },
+        { x: gndRightClimbX, y: 13.8 },
+        { x: dsGndX, y: 13.8 },
         { x: dsGndX, y: dsY },
       ],
     }
@@ -1561,10 +1795,20 @@ export function generatePcbDesign(options: {
     }
   });
 
-  // ================= 7. TWO DIAGONAL CORNER M3 SCREW MOUNTING HOLES (Ø3.2mm DRILL) =================
+  // ================= 7. TWO DIAGONAL CORNER M3 SCREW MOUNTING HOLES INSIDE BOX FLOOR (Ø3.2mm DRILL) =================
   const alignmentMarks: PcbAlignmentMark[] = [
     { id: 'M_TR', x: widthMm - 3.6, y: 3.6, drill: 3.2 },
-    { id: 'M_BL', x: 3.6, y: heightMm - 3.6, drill: 3.2 },
+    { id: 'M_BL', x: 3.6, y: 73.4, drill: 3.2 },
+  ];
+
+  // ================= 8. FADAK BOX FB80005 STEPPED HEIGHT CLEARANCE ZONES (CENTER 5CM DOME + +7MM APRON) =================
+  const heightZones: PcbHeightZone[] = [
+    { id: 'zone-top-lip', y: 0, height: 7.5, clearanceMm: 17.5, label: 'TOP LIP (~17.5mm H) · DS18B20 SOLDER / 5V BUS' },
+    { id: 'zone-top-step', y: 7.5, height: 7.5, clearanceMm: 35.0, label: 'UPPER STEP (~35mm H)' },
+    { id: 'zone-center-tall', y: 15.0, height: 50.0, clearanceMm: 50.0, label: '50mm CENTER TALL DOME (~50mm CLEARANCE)' },
+    { id: 'zone-bot-step', y: 65.0, height: 7.5, clearanceMm: 35.0, label: 'LOWER STEP (~35mm H)' },
+    { id: 'zone-bot-terminal', y: 72.5, height: 9.5, clearanceMm: 17.5, label: 'INSIDE BOX TERMINAL POCKET (BRIDGE PADS y=75.8mm)' },
+    { id: 'zone-protruding-apron', y: enclosureOuterBottomY, height: heightMm - enclosureOuterBottomY, clearanceMm: 99.0, label: 'OUTSIDE BOX WALL (+7.0mm PROTRUDING APRON · ALL SCREW TERMINALS)' },
   ];
 
   const activeNets = [
@@ -1576,6 +1820,10 @@ export function generatePcbDesign(options: {
     'SNUB_A',
     'SNUB_MID',
     'SNUB_B',
+    'REL_NO',
+    'REL_COM',
+    'REL_NC',
+    ...zmptCoords.filter((z) => z.active).flatMap((z) => [`ZMPT${z.idx}_L`, `ZMPT${z.idx}_N`]),
     'ADC_L1',
     ...(activePhases >= 2 ? ['ADC_L2'] : []),
     ...(activePhases >= 3 ? ['ADC_L3'] : []),
@@ -1595,14 +1843,16 @@ export function generatePcbDesign(options: {
     voltageSenseMode,
     widthMm,
     heightMm,
+    enclosureOuterBottomY,
     areaCm2: Number(((widthMm * heightMm) / 100).toFixed(1)),
     pads,
     traces,
     jumpers,
     components,
     alignmentMarks,
+    heightZones,
     keepoutAntennaRect,
-    hvIsolationLineY: 33.5,
+    hvIsolationLineY: 32.5,
     hvIsolationLineX: 124.2,
     pourEnabled,
     pourClearanceMm,
@@ -1635,18 +1885,18 @@ export function generatePcbDesign(options: {
     pourKeepouts: pourResult.keepouts,
     notes: isDouble
       ? [
-          `معماری مهندسی برای لیزر فایبر (${widthMm}×${heightMm}mm · باکس FB80005): تمام مسیرهای سیم‌کشی ضخیم (1.35 تا 1.80mm) و کانال جداسازی ضخیم (${pourEnabled ? `${pourClearanceMm.toFixed(2)}mm Moat` : 'باز'}) طراحی شده‌اند.`,
+          `معماری دقیق بزرگ‌تر از باکس فدک FB80005 (${widthMm}×${heightMm}mm، بیرون‌زدگی +7.0mm از جداره ${enclosureOuterBottomY}mm باکس): تمام قطعات بلند (ESP32، خازن 1000µF، بدنه ZMPT/رله، C_SNUB و RV1) در محفظه بلند وسط (عرض 5 سانت / y=15..65mm) نشسته‌اند تا به پله‌های کوتاه گیر نکنند.`,
+          `تمامی کانکتورهای ورودی/خروجی روی لبه بیرون‌زده برد (y=85mm بیرون از باکس): ترمینال پیچ‌خور تغذیه 5V IN (قابل استفاده با آداپتور 5V یا در کنار Micro-USB)، ترمینال‌های AC L1/N، L2/N، L3/N، رله NO/COM/NC و ترمینال ۴پین COIL/SNUB بیرون باکس می‌نشینند؛ سنسور دمای DS18B20 بدون کانکتور روی ۳ پد لحیم مستقیم (3.0mm) نصب می‌شود.`,
           pourEnabled
-            ? `صفحه زمین ضدنویز متصل به GND (${pourResult.fillPercent}% سطح ایمن برد): زیر آنتن وای‌فای، بخش ۲۲۰V اسنابر (>=4.5mm) و زیر ترمینال‌های ۲۲۰V خالی مانده و تمام جزیره‌های شناور بی‌استفاده حذف شده‌اند.`
-            : `خطوط افقی بالایی (5V در 6.8mm و کانال‌های ADC در 11.2 / 15.5 / 19.8mm) با فاصله هوایی باز تفکیک شده‌اند.`,
-          `پدهای کشیده ضد‌پلیسه با گوشواره اشکی (Teardrop)، ${gndPadDesc}، فاصله ردیف ESP32 روی ${espWidthMode}mm و ۲ سوراخ قطری M3 (Ø3.2mm).`,
-          `۱۰۰٪ لحیم‌کاری از زیر برد انجام می‌شود و خروجی DXF مستقیم لیزر فایبر با لایه LASER_ABLATE آماده حکاکی بدون اتلاف وقت روی مس است.`,
+            ? `صفحه زمین ضدنویز متصل به GND (${pourResult.fillPercent}% سطح ایمن برد): زیر آنتن وای‌فای، بخش ۲۲۰V اسنابر و تمام پدهای/مسیرهای ۲۲۰V (>=4.5mm) خالی مانده است؛ ناحیه LV ترمینال 5V IN روی سپر GND می‌ماند.`
+            : `خطوط افقی بالایی (5V در 4.6mm و کانال‌های ADC در 7.6 / 10.2 / 12.8mm) با فاصله هوایی باز تفکیک شده‌اند.`,
+          `فاصله فیزیکی ماژول‌ها >= 2.3mm، ۱۰۰٪ لحیم‌کاری از زیر برد، و خروجی آماده لیزر فایبر (DXF/SVG) + چاپ A4 3تایی (۱:۱).`,
         ]
       : [
-          `معماری یک‌رو فوق‌بهینه با مسیرهای ضخیم (1.35 تا 1.80mm) و صفحه زمین ضدنویز (${pourEnabled ? `${pourResult.fillPercent}% سطح برد متصل به GND` : 'خاموش'}): مسیرهای سیم‌کشی و پین‌های فعال/آزاد با کانال جداسازی ضخیم (${pourClearanceMm.toFixed(2)}mm) برای حکاکی تمیز لیزر فایبر جدا شده‌اند.`,
-          `ایمنی الکتریکی و RF کامل: زیر آنتن وای‌فای ESP32، حریم اسنابر ۲۲۰V (>=4.5mm) و زیر ترمینال‌های ۲۲۰V رله/ZMPT مطلقاً بدون مس GND است و هیچ جزیره شناوری روی برد باقی نمانده است.`,
-          `شیلدینگ ضدنویز خطوط ADC: بین ریل 5V و خطوط آنالوگ L1/L2/L3 نوارهای زمین پیوسته قرار گرفته و خازن‌های 1000µF و 100nF کنار تغذیه رله نویز سوئیچینگ را سرکوب می‌کنند.`,
-          `پدهای کشیده ضد‌پلیسه با گوشواره اشکی (Teardrop)، ${gndPadDesc}، ردیف ESP32 روی ${espWidthMode}mm، فقط ${jumpers.length} جامپر ساده و ۲ سوراخ قطری M3 (Ø3.2mm).`,
+          `معماری بزرگ‌تر از باکس فدک FB80005 (${widthMm}×${heightMm}mm، بیرون‌زدگی +7.0mm از جداره ${enclosureOuterBottomY}mm باکس): تمام قطعات و ماژول‌های مرتفع در محفظه مرکزی ۵ سانتی (y=15..65mm، ارتفاع ~50mm) با فاصله >= 2.3mm از هم قرار گرفته‌اند.`,
+          `همه ورودی‌ها و خروجی‌ها با ترمینال پیچ‌خور بیرون باکس (y=85.0mm، خارج از دیواره ${enclosureOuterBottomY}mm): ترمینال 5V IN (+5V/GND)، ترمینال‌های برق L1/N..L3/N، رله NO/COM/NC و 4P اسنابر برای دسترسی راحت پیچ‌گوشتی + پد پل سیمی (y=75.8mm) زیر ماژول‌های ZMPT و رله.`,
+          `ورودی سنسور دمای DS18B20 بدون کانکتور: ۳ پد گرد استاندارد (DATA / GND / 3V3) برای لحیم مستقیم سیم سنسور در بالا-راست برد تعبیه شده است.`,
+          `سپر ضدنویز GND (${pourEnabled ? `${pourResult.fillPercent}%` : 'خاموش'} با لاین ${pourClearanceMm.toFixed(2)}mm، بدون جامپر GND)، پدهای اشکی ضد‌پلیسه، ردیف ESP32 روی ${espWidthMode}mm، فقط ${jumpers.length} جامپر روکش‌دار و ۲ سوراخ قطری M3 (Ø3.2mm) داخل کف باکس.`,
         ],
   };
 
@@ -1943,10 +2193,35 @@ export function renderTonerTransferPngDataUrl(
   ctx.strokeRect(originX * pxPerMm, originY * pxPerMm, design.widthMm * pxPerMm, design.heightMm * pxPerMm);
 
   if (sheet === 'silkscreen_guide') {
+    // Draw dashed enclosure outer wall line at y = design.enclosureOuterBottomY
+    ctx.save();
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 0.35 * pxPerMm;
+    ctx.setLineDash([2.0 * pxPerMm, 1.2 * pxPerMm]);
+    ctx.beginPath();
+    ctx.moveTo(originX * pxPerMm, (originY + design.enclosureOuterBottomY) * pxPerMm);
+    ctx.lineTo((originX + design.widthMm) * pxPerMm, (originY + design.enclosureOuterBottomY) * pxPerMm);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#b45309';
+    ctx.font = `bold ${Math.round(1.15 * pxPerMm)}px monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      `FB80005 WALL (y=${design.enclosureOuterBottomY}mm)`,
+      (originX + 2.4) * pxPerMm,
+      (originY + design.enclosureOuterBottomY + 2.9) * pxPerMm
+    );
+    ctx.fillText(
+      `+${(design.heightMm - design.enclosureOuterBottomY).toFixed(1)}mm OUTSIDE`,
+      (originX + 2.4) * pxPerMm,
+      (originY + design.enclosureOuterBottomY + 4.7) * pxPerMm
+    );
+    ctx.restore();
+
     // 1. Clean component outlines & NON-OVERLAPPING labels placed strictly away from every drill circle!
     design.components.forEach((comp) => {
       if (!comp.active) return;
-      const isHv = comp.kind === 'varistor' || comp.id.includes('snub');
+      const isHv = comp.kind === 'varistor' || comp.id.includes('snub') || comp.id.startsWith('conn-ac-') || comp.id === 'conn-relay-out';
       ctx.strokeStyle = isHv ? '#9f1239' : '#1e293b';
       ctx.lineWidth = 0.45 * pxPerMm;
       ctx.strokeRect(
@@ -1960,7 +2235,7 @@ export function renderTonerTransferPngDataUrl(
       ctx.font = `bold ${Math.round(1.65 * pxPerMm)}px monospace`;
       ctx.textAlign = 'center';
       if (comp.kind === 'esp32') {
-        ctx.fillText('ESP32 (USB TOP)', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 18.0) * pxPerMm);
+        ctx.fillText('ESP32 (CENTER 5CM)', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 18.0) * pxPerMm);
         ctx.font = `${Math.round(1.35 * pxPerMm)}px monospace`;
         ctx.fillText(`${design.espWidthMode}mm Pitch`, (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 21.0) * pxPerMm);
       } else if (comp.kind === 'zmpt' || comp.id === 'mod-relay') {
@@ -1969,13 +2244,18 @@ export function renderTonerTransferPngDataUrl(
           ctx.font = `${Math.round(1.35 * pxPerMm)}px monospace`;
           ctx.fillText(comp.subLabel, (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 21.0) * pxPerMm);
         }
+      } else if (comp.kind === 'terminal') {
+        ctx.fillStyle = isHv ? '#9f1239' : '#0f172a';
+        ctx.font = `bold ${Math.round(1.25 * pxPerMm)}px monospace`;
+        ctx.fillText(comp.label, (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y - 1.1) * pxPerMm);
       } else if (comp.id === 'conn-ds18b20') {
         ctx.textAlign = 'right';
-        ctx.fillText('DS18B20', (originX + comp.x - 1.2) * pxPerMm, (originY + comp.y + 4.3) * pxPerMm);
+        ctx.font = `bold ${Math.round(1.35 * pxPerMm)}px monospace`;
+        ctx.fillText('DS18B20 SOLDER', (originX + comp.x - 1.0) * pxPerMm, (originY + comp.y + 3.0) * pxPerMm);
       } else if (comp.id === 'res-temp-4k7') {
-        ctx.textAlign = 'right';
+        ctx.textAlign = 'center';
         ctx.font = `bold ${Math.round(1.3 * pxPerMm)}px monospace`;
-        ctx.fillText('R_TEMP 4.7k', (originX + comp.x - 1.0) * pxPerMm, (originY + comp.y + 1.9) * pxPerMm);
+        ctx.fillText('R_TEMP 4.7k', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + comp.height + 2.3) * pxPerMm);
       } else if (comp.id === 'comp-cap1000') {
         ctx.fillText('1000uF', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 3.0) * pxPerMm);
       } else if (comp.id === 'comp-cap100n') {
@@ -1985,8 +2265,6 @@ export function renderTonerTransferPngDataUrl(
       } else if (comp.id === 'res-relay-pd') {
         ctx.font = `bold ${Math.round(1.3 * pxPerMm)}px monospace`;
         ctx.fillText('R_REL 4.7k', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y + 5.2) * pxPerMm);
-      } else if (comp.id === 'conn-snubber') {
-        ctx.fillText('COIL/SNUB (NO·A1·A2·N)', (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y - 1.4) * pxPerMm);
       } else if (comp.kind === 'varistor' || isHv) {
         ctx.fillText(comp.label, (originX + comp.x + comp.width / 2) * pxPerMm, (originY + comp.y - 1.2) * pxPerMm);
       } else if (comp.id.endsWith('-s')) {
@@ -2018,13 +2296,21 @@ export function renderTonerTransferPngDataUrl(
       let lblY = midY - 1.2;
       let lblAlign: CanvasTextAlign = 'center';
       if (jmp.id === 'J3V3') {
-        lblX = midX + 2.0;
-        lblY = midY + 2.6;
-        lblAlign = 'left';
+        lblX = jmp.x1 + (jmp.x2 - jmp.x1) * 0.86;
+        lblY = jmp.y1 + (jmp.y2 - jmp.y1) * 0.86 - 1.8;
+        lblAlign = 'center';
       } else if (jmp.id === 'J_3V3_Z') {
         lblX = midX - 2.0;
         lblY = midY - 1.6;
         lblAlign = 'right';
+      } else if (jmp.id === 'J5V') {
+        lblX = jmp.x1 - 1.6;
+        lblY = jmp.y1 - 1.6;
+        lblAlign = 'right';
+      } else if (jmp.id === 'J_REL') {
+        lblX = midX;
+        lblY = midY - 1.5;
+        lblAlign = 'center';
       }
 
       ctx.fillStyle = '#b91c1c';
@@ -2066,12 +2352,12 @@ export function renderTonerTransferPngDataUrl(
     });
 
     ctx.fillStyle = '#000000';
-    ctx.font = `bold ${Math.round(1.9 * pxPerMm)}px monospace`;
+    ctx.font = `bold ${Math.round(1.8 * pxPerMm)}px monospace`;
     ctx.textAlign = 'center';
     ctx.fillText(
-      `FB80005 CUT: ${design.widthMm.toFixed(1)} x ${design.heightMm.toFixed(1)} mm | ESP32: ${design.espWidthMode} mm | DRILL CIRCLES`,
+      `FB80005 CUT: ${design.widthMm.toFixed(1)} x ${design.heightMm.toFixed(1)} mm | +7.0mm PROTRUDING TERMINALS (OUTSIDE 82mm WALL) | ESP32 ${design.espWidthMode}mm`,
       (originX + design.widthMm / 2) * pxPerMm,
-      (originY + design.heightMm + 8.5) * pxPerMm
+      (originY + design.heightMm + 11.2) * pxPerMm
     );
     ctx.textAlign = 'start';
     return setPngDpiDataUrl(canvas.toDataURL('image/png'), dpi);
@@ -2164,8 +2450,8 @@ export function renderTonerTransferPngDataUrl(
   ctx.fillStyle = '#000000';
   ctx.font = `bold ${Math.round(1.85 * pxPerMm)}px monospace`;
   ctx.textAlign = 'center';
-  ctx.fillText('[TOP BAY: ESP USB + DS18B20]', mapX(45.0), (originY - 2.2) * pxPerMm);
-  ctx.fillText('[BOTTOM BAY: 3xZMPT + RELAY + COIL/SNUB]', mapX(96.0), (originY + design.heightMm + 3.6) * pxPerMm);
+  ctx.fillText('[TOP BAY: ESP32 5CM + DS18B20 SOLDER]', mapX(45.0), (originY - 2.2) * pxPerMm);
+  ctx.fillText('[OUTSIDE BOX: 5V IN + 3xZMPT + RELAY + COIL/SNUB]', mapX(82.0), (originY + design.heightMm + 3.6) * pxPerMm);
   ctx.fillText(
     `FB80005 CUT: ${design.widthMm.toFixed(1)} x ${design.heightMm.toFixed(1)} mm  |  ESP32: ${design.espWidthMode} mm`,
     (originX + design.widthMm / 2) * pxPerMm,

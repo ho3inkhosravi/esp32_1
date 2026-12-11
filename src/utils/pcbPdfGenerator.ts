@@ -281,11 +281,24 @@ function appendBoardSlotCommands(
     `${fmt(originXMm * PT_PER_MM)} ${fmt(toY(design.heightMm))} ${fmt(design.widthMm * PT_PER_MM)} ${fmt(design.heightMm * PT_PER_MM)} re S`
   );
 
+  // Enclosure outer bottom wall marker on assembly guide (shows where connectors protrude outside FB80005)
+  if (slot === 'silkscreen_guide' && design.heightMm > design.enclosureOuterBottomY) {
+    lines.push(
+      '0.75 0.45 0.0 RG',
+      `${fmt(0.32 * PT_PER_MM)} w`,
+      '[4 2] 0 d',
+      `${fmt(originXMm * PT_PER_MM)} ${fmt(toY(design.enclosureOuterBottomY))} m`,
+      `${fmt((originXMm + design.widthMm) * PT_PER_MM)} ${fmt(toY(design.enclosureOuterBottomY))} l`,
+      'S',
+      '[] 0 d'
+    );
+  }
+
   if (slot === 'silkscreen_guide') {
     // 1. Component boxes + clean non-overlapping labels
     design.components.forEach((comp) => {
       if (!comp.active) return;
-      const isHv = comp.kind === 'varistor' || comp.id.includes('snub');
+      const isHv = comp.kind === 'varistor' || comp.id.includes('snub') || comp.id.startsWith('conn-ac-') || comp.id === 'conn-relay-out';
       lines.push(
         isHv ? '0.62 0.08 0.22 RG' : '0.15 0.2 0.28 RG',
         `${fmt(0.36 * PT_PER_MM)} w`,
@@ -301,7 +314,7 @@ function appendBoardSlotCommands(
           drawPdfVectorText(lines, toX(comp.x + comp.width / 2), toY(comp.y + 21.2), 3.2, comp.subLabel, [0.15, 0.2, 0.28], 'center');
         }
       } else if (comp.id === 'conn-ds18b20') {
-        drawPdfVectorText(lines, toX(comp.x - 1.2), toY(comp.y + 4.3), 3.5, 'DS18B20', [0, 0, 0], 'right');
+        drawPdfVectorText(lines, toX(comp.x - 1.2), toY(comp.y + 2.8), 3.2, 'DS18B20 SOLDER', [0, 0, 0], 'right');
       } else if (comp.id === 'res-temp-4k7') {
         drawPdfVectorText(lines, toX(comp.x - 1.0), toY(comp.y + 1.9), 3.3, 'R_TEMP 4.7K', [0, 0, 0], 'right');
       } else if (comp.id === 'comp-cap1000') {
@@ -310,8 +323,8 @@ function appendBoardSlotCommands(
         drawPdfVectorText(lines, toX(comp.x - 1.0), toY(comp.y + 2.5), 3.2, '100NF', [0, 0, 0], 'right');
       } else if (comp.id === 'res-relay-pd') {
         drawPdfVectorText(lines, toX(comp.x + comp.width / 2), toY(comp.y + 5.2), 3.3, 'R_REL 4.7K', [0, 0, 0], 'center');
-      } else if (comp.id === 'conn-snubber') {
-        drawPdfVectorText(lines, toX(comp.x + comp.width / 2), toY(comp.y - 1.4), 3.2, 'COIL/SNUB', [0.62, 0.08, 0.22], 'center');
+      } else if (comp.kind === 'terminal') {
+        drawPdfVectorText(lines, toX(comp.x + comp.width / 2), toY(comp.y - 1.2), 3.0, comp.label, isHv ? [0.62, 0.08, 0.22] : [0, 0, 0], 'center');
       } else if (comp.kind === 'varistor' || isHv) {
         drawPdfVectorText(lines, toX(comp.x + comp.width / 2), toY(comp.y - 1.2), 3.2, comp.label, [0.62, 0.08, 0.22], 'center');
       } else if (comp.id.endsWith('-s')) {
@@ -339,9 +352,17 @@ function appendBoardSlotCommands(
       let lblY = midY - 1.6;
       let lblAlign: 'left' | 'center' | 'right' = 'center';
       if (jmp.id === 'J3V3') {
-        lblX = midX + 2.0;
-        lblY = midY + 2.6;
+        lblX = jmp.x1 + (jmp.x2 - jmp.x1) * 0.86;
+        lblY = jmp.y1 + (jmp.y2 - jmp.y1) * 0.86 - 1.8;
+        lblAlign = 'center';
+      } else if (jmp.id === 'J5V') {
+        lblX = midX + 1.4;
+        lblY = midY;
         lblAlign = 'left';
+      } else if (jmp.id === 'J_REL') {
+        lblX = midX;
+        lblY = jmp.y1 - 1.3;
+        lblAlign = 'center';
       } else if (jmp.id === 'J_3V3_Z') {
         lblX = midX - 2.0;
         lblY = midY - 1.6;
@@ -382,8 +403,8 @@ function appendBoardSlotCommands(
       lines,
       (originXMm + design.widthMm / 2) * PT_PER_MM,
       toY(design.heightMm + 6.5),
-      4.6,
-      `GUIDE LAYER: DRILL CIRCLES + JUMPER LOCATIONS | FB80005 (${design.widthMm}x${design.heightMm}MM)`,
+      4.2,
+      `GUIDE: DRILLS + EDGE TERMINALS OUTSIDE y=${design.enclosureOuterBottomY}MM BOX WALL | FB80005 (${design.widthMm}x${design.heightMm}MM)`,
       [0, 0, 0],
       'center'
     );
@@ -495,7 +516,7 @@ function appendMinimalCutLine(lines: string[], yTopMm: number) {
 }
 
 function appendMinimalTopScaleCheck(lines: string[]) {
-  const yPt = (A4_HEIGHT_MM - 10.0) * PT_PER_MM;
+  const yPt = (A4_HEIGHT_MM - 6.8) * PT_PER_MM;
   const x1 = 55.0 * PT_PER_MM;
   const x2 = 155.0 * PT_PER_MM;
   lines.push(
@@ -503,14 +524,14 @@ function appendMinimalTopScaleCheck(lines: string[]) {
     `${fmt(0.25 * PT_PER_MM)} w`,
     '[] 0 d',
     `${fmt(x1)} ${fmt(yPt)} m ${fmt(x2)} ${fmt(yPt)} l S`,
-    `${fmt(x1)} ${fmt(yPt - 1.5 * PT_PER_MM)} m ${fmt(x1)} ${fmt(yPt + 1.5 * PT_PER_MM)} l S`,
-    `${fmt(x2)} ${fmt(yPt - 1.5 * PT_PER_MM)} m ${fmt(x2)} ${fmt(yPt + 1.5 * PT_PER_MM)} l S`
+    `${fmt(x1)} ${fmt(yPt - 1.1 * PT_PER_MM)} m ${fmt(x1)} ${fmt(yPt + 1.1 * PT_PER_MM)} l S`,
+    `${fmt(x2)} ${fmt(yPt - 1.1 * PT_PER_MM)} m ${fmt(x2)} ${fmt(yPt + 1.1 * PT_PER_MM)} l S`
   );
   drawPdfVectorText(
     lines,
     (A4_WIDTH_MM / 2) * PT_PER_MM,
-    (A4_HEIGHT_MM - 8.2) * PT_PER_MM,
-    3.6,
+    (A4_HEIGHT_MM - 4.8) * PT_PER_MM,
+    3.5,
     '100.0MM CHECK | PRINT 100% ACTUAL SIZE',
     [0.25, 0.25, 0.25],
     'center'
@@ -563,8 +584,8 @@ function buildMultiPagePdfBytes(pageStreams: string[]): Uint8Array {
 }
 
 export function getMaxBoardCopiesPerA4(design: PcbDesign): number {
-  const minOuterMarginMm = 12;
-  const minCutGapMm = 12;
+  const minOuterMarginMm = 8.0;
+  const minCutGapMm = 5.0;
   return Math.max(1, Math.floor((A4_HEIGHT_MM - 2 * minOuterMarginMm + minCutGapMm) / (design.heightMm + minCutGapMm)));
 }
 
@@ -573,16 +594,19 @@ export function generatePcbA4PdfBytes(
   preset: PcbPdfSheetPreset = 'triple_bottom'
 ): Uint8Array {
   const originX = (A4_WIDTH_MM - design.widthMm) / 2 + 3.5;
-  const topSlotY = 30.0;
-  const botSlotY = 178.0;
+  const topSlotY = 26.0;
+  const botSlotY = 176.0;
 
   const pages: string[] = [];
 
   if (preset === 'triple_bottom') {
-    const copies = getMaxBoardCopiesPerA4(design); // 3 copies for 146.0x77.0mm on 210x297mm A4
-    const gapMm = 15.0;
+    const copies = getMaxBoardCopiesPerA4(design); // 3 copies for 146.0x89.0mm on 210x297mm A4
+    const availAfterCheckMm = A4_HEIGHT_MM - 10.5 - 8.0; // leave >=10.5mm top (for 100mm scale bar) and >=8.0mm bottom
+    const gapMm = copies > 1
+      ? Math.min(12.0, Math.max(5.0, (availAfterCheckMm - copies * design.heightMm) / (copies - 1)))
+      : 0;
     const totalStackMm = copies * design.heightMm + (copies - 1) * gapMm;
-    const topStartMm = (A4_HEIGHT_MM - totalStackMm) / 2; // 18.0mm top & bottom margins
+    const topStartMm = Math.max(10.5, (A4_HEIGHT_MM - totalStackMm) / 2 + 1.0);
     const centeredX = (A4_WIDTH_MM - design.widthMm) / 2; // 32.0mm left & right margins
 
     const emitPage = (slot: 'bottom_transfer' | 'top_transfer') => {

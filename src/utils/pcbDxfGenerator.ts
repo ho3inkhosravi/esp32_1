@@ -20,6 +20,7 @@ export interface DxfExportOptions {
   mirrorX?: boolean;
   includeLaserAblate?: boolean;
   laserLayerScope?: DxfLaserLayerScope;
+  includeHatch?: boolean;
 }
 
 interface DxfVertex {
@@ -28,15 +29,22 @@ interface DxfVertex {
   bulge: number; // tan(sweepAngle / 4), +CCW / -CW in right-handed DXF XY
 }
 
+interface DxfHatchBoundary {
+  isOuter: boolean;
+  vertices: DxfVertex[];
+}
+
 type DxfPrimitive =
   | { kind: 'circle'; layer: string; cx: number; cy: number; r: number }
   | { kind: 'lwpolyline'; layer: string; closed: boolean; vertices: DxfVertex[] }
-  | { kind: 'line'; layer: string; x1: number; y1: number; x2: number; y2: number };
+  | { kind: 'line'; layer: string; x1: number; y1: number; x2: number; y2: number }
+  | { kind: 'hatch'; layer: string; boundaries: DxfHatchBoundary[] };
 
 export interface DxfExportStats {
   circleCount: number;
   polylineCount: number;
   lineCount: number;
+  hatchCount: number;
   arcSegmentCount: number;
   totalVertices: number;
   layerNames: string[];
@@ -64,6 +72,49 @@ function pointToSegDist(p: [number, number], a: [number, number], b: [number, nu
   if (len2 < 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1]);
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2));
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function pointInRawRing(px: number, py: number, ring: Ring): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (((yi > py) !== (yj > py)) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointInRawPolygon(px: number, py: number, poly: Polygon): boolean {
+  if (poly.length === 0 || !pointInRawRing(px, py, poly[0])) return false;
+  for (let i = 1; i < poly.length; i++) {
+    if (pointInRawRing(px, py, poly[i])) return false;
+  }
+  return true;
+}
+
+function minDistToRawPolygon(px: number, py: number, poly: Polygon): number {
+  let minD = Infinity;
+  const pt: [number, number] = [px, py];
+  for (const ring of poly) {
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) continue;
+      const d = pointToSegDist(pt, a, b);
+      if (d < minD) minD = d;
+    }
+  }
+  return minD;
+}
+
+function makeCircleVertices(cx: number, cy: number, r: number, winding: 'ccw' | 'cw'): DxfVertex[] {
+  const b = winding === 'cw' ? -1.0 : 1.0;
+  return [
+    { x: cx - r, y: cy, bulge: b },
+    { x: cx + r, y: cy, bulge: b },
+  ];
 }
 
 function circumcircle(
@@ -337,7 +388,8 @@ function buildFilletedTracePolygons(
 function ringToDxfPrimitive(
   rawRing: Ring,
   layer: string,
-  allowNativeCircle = true
+  allowNativeCircle = true,
+  expectedWinding: 'ccw' | 'cw' = 'ccw'
 ): DxfPrimitive | null {
   if (rawRing.length < 3) return null;
   const pts: [number, number][] = [];
@@ -355,8 +407,9 @@ function ringToDxfPrimitive(
   }
   if (pts.length < 3) return null;
 
-  // Ensure CCW winding for clean positive/negative arc bulge semantics
-  if (signedArea(pts) < 0) {
+  // Enforce outer=CCW (signedArea > 0) and inner holes=CW (signedArea < 0) so Non-Zero & HATCH fills subtract holes properly
+  const area = signedArea(pts);
+  if ((expectedWinding === 'ccw' && area < 0) || (expectedWinding === 'cw' && area > 0)) {
     pts.reverse();
   }
 
@@ -376,15 +429,12 @@ function ringToDxfPrimitive(
     if (allowNativeCircle) {
       return { kind: 'circle', layer, cx, cy, r: avgR };
     }
-    // Two semicircular bulge=1.0 segments keep full circles inside LWPOLYLINE contours without inflating drill CIRCLE counts
+    // Two semicircular bulge=±1.0 segments keep full circles inside LWPOLYLINE contours with exact CCW/CW winding
     return {
       kind: 'lwpolyline',
       layer,
       closed: true,
-      vertices: [
-        { x: cx - avgR, y: cy, bulge: 1.0 },
-        { x: cx + avgR, y: cy, bulge: 1.0 },
-      ],
+      vertices: makeCircleVertices(cx, cy, avgR, expectedWinding),
     };
   }
 
@@ -544,72 +594,53 @@ function ringToDxfPrimitive(
   return { kind: 'lwpolyline', layer, closed: true, vertices };
 }
 
-function padToExactDxfPrimitive(
+function padToExactCcwVertices(
   pad: PcbPad,
-  layer: string,
   dx: (x: number) => number,
   dy: (y: number) => number
-): DxfPrimitive {
+): DxfVertex[] {
   const cx = dx(pad.x);
   const cy = dy(pad.y);
   const w = pad.diameter;
   const h = pad.height ?? pad.diameter;
 
   if (pad.shape !== 'rect' && Math.abs(w - h) < 0.04) {
-    return { kind: 'circle', layer, cx, cy, r: w / 2 };
+    return makeCircleVertices(cx, cy, w / 2, 'ccw');
   }
   const bulge90 = Math.tan(Math.PI / 8);
   if (pad.shape !== 'rect') {
-    // True 4-vertex Stadium (2 straight segments + 2 exact semicircle bulge=1.0 arcs)
     if (w >= h) {
       const r = h / 2;
       const straight = w / 2 - r;
-      return {
-        kind: 'lwpolyline',
-        layer,
-        closed: true,
-        vertices: [
-          { x: cx - straight, y: cy - r, bulge: 0 },
-          { x: cx + straight, y: cy - r, bulge: 1.0 },
-          { x: cx + straight, y: cy + r, bulge: 0 },
-          { x: cx - straight, y: cy + r, bulge: 1.0 },
-        ],
-      };
-    } else {
-      const r = w / 2;
-      const straight = h / 2 - r;
-      return {
-        kind: 'lwpolyline',
-        layer,
-        closed: true,
-        vertices: [
-          { x: cx + r, y: cy - straight, bulge: 0 },
-          { x: cx + r, y: cy + straight, bulge: 1.0 },
-          { x: cx - r, y: cy + straight, bulge: 0 },
-          { x: cx - r, y: cy - straight, bulge: 1.0 },
-        ],
-      };
+      return [
+        { x: cx - straight, y: cy - r, bulge: 0 },
+        { x: cx + straight, y: cy - r, bulge: 1.0 },
+        { x: cx + straight, y: cy + r, bulge: 0 },
+        { x: cx - straight, y: cy + r, bulge: 1.0 },
+      ];
     }
+    const r = w / 2;
+    const straight = h / 2 - r;
+    return [
+      { x: cx + r, y: cy - straight, bulge: 0 },
+      { x: cx + r, y: cy + straight, bulge: 1.0 },
+      { x: cx - r, y: cy + straight, bulge: 0 },
+      { x: cx - r, y: cy - straight, bulge: 1.0 },
+    ];
   }
-  // Smooth rounded-corner rectangle (8 vertices: 4 straight lines + 4 quarter-circle arcs)
   const r = Math.min(w, h) * 0.24;
   const hw = w / 2 - r;
   const hh = h / 2 - r;
-  return {
-    kind: 'lwpolyline',
-    layer,
-    closed: true,
-    vertices: [
-      { x: cx - hw, y: cy - h / 2, bulge: 0 },
-      { x: cx + hw, y: cy - h / 2, bulge: bulge90 },
-      { x: cx + w / 2, y: cy - hh, bulge: 0 },
-      { x: cx + w / 2, y: cy + hh, bulge: bulge90 },
-      { x: cx + hw, y: cy + h / 2, bulge: 0 },
-      { x: cx - hw, y: cy + h / 2, bulge: bulge90 },
-      { x: cx - w / 2, y: cy + hh, bulge: 0 },
-      { x: cx - w / 2, y: cy - hh, bulge: bulge90 },
-    ],
-  };
+  return [
+    { x: cx - hw, y: cy - h / 2, bulge: 0 },
+    { x: cx + hw, y: cy - h / 2, bulge: bulge90 },
+    { x: cx + w / 2, y: cy - hh, bulge: 0 },
+    { x: cx + w / 2, y: cy + hh, bulge: bulge90 },
+    { x: cx + hw, y: cy + h / 2, bulge: 0 },
+    { x: cx - hw, y: cy + h / 2, bulge: bulge90 },
+    { x: cx - w / 2, y: cy + hh, bulge: 0 },
+    { x: cx - w / 2, y: cy - hh, bulge: bulge90 },
+  ];
 }
 
 function appendBoardStencilPrimitives(
@@ -619,7 +650,8 @@ function appendBoardStencilPrimitives(
   originXMm: number,
   bottomYMm: number,
   mirrorX = false,
-  layerScope: DxfLaserLayerScope = 'copper_only'
+  layerScope: DxfLaserLayerScope = 'both',
+  emitHatch = true
 ) {
   const dx = (localX: number) => originXMm + (mirrorX ? design.widthMm - localX : localX);
   const dy = (localY: number) => bottomYMm + (design.heightMm - localY);
@@ -829,13 +861,35 @@ function appendBoardStencilPrimitives(
   };
 
   const finalBottomCopperPolys: Polygon[] = [];
+  const bottomPads = design.pads.filter((p) => p.layers === 'both' || p.layers === 'bottom');
 
   netPolys.forEach((polys, key) => {
     if (polys.length === 0) return;
     const isolatedPad = singlePadByKey.get(key);
     if (polys.length === 1 && isolatedPad) {
+      const padVerts = padToExactCcwVertices(isolatedPad, dx, dy);
       if (emitCopper) {
-        primitives.push(padToExactDxfPrimitive(isolatedPad, 'CUT_COPPER', dx, dy));
+        primitives.push({
+          kind: 'lwpolyline',
+          layer: 'CUT_COPPER',
+          closed: true,
+          vertices: padVerts,
+        });
+        if (emitHatch) {
+          const boundaries: DxfHatchBoundary[] = [{ isOuter: true, vertices: padVerts }];
+          if (isolatedPad.drill > 0.1) {
+            boundaries.push({
+              isOuter: false,
+              vertices: makeCircleVertices(
+                dx(isolatedPad.x),
+                dy(isolatedPad.y),
+                isolatedPad.drill / 2,
+                'cw'
+              ),
+            });
+          }
+          primitives.push({ kind: 'hatch', layer: 'CUT_COPPER', boundaries });
+        }
       }
       finalBottomCopperPolys.push(polys[0]);
       return;
@@ -844,22 +898,55 @@ function appendBoardStencilPrimitives(
     merged.forEach((poly) => {
       finalBottomCopperPolys.push(poly);
       if (emitCopper) {
-        poly.forEach((ring) => {
-          const prim = ringToDxfPrimitive(ring, 'CUT_COPPER', false);
-          if (prim) primitives.push(prim);
+        const boundaries: DxfHatchBoundary[] = [];
+        poly.forEach((ring, ringIdx) => {
+          const winding = ringIdx === 0 ? 'ccw' : 'cw';
+          const prim = ringToDxfPrimitive(ring, 'CUT_COPPER', false, winding);
+          if (prim) {
+            primitives.push(prim);
+            if (prim.kind === 'lwpolyline') {
+              boundaries.push({ isOuter: ringIdx === 0, vertices: prim.vertices });
+            }
+          }
         });
+        if (emitHatch && boundaries.some((b) => b.isOuter)) {
+          // Punch open through-holes into CUT_COPPER HATCH so CAD viewers render copper pad rings cleanly
+          for (const pad of bottomPads) {
+            if (pad.drill <= 0.1 || pad.net === 'NC') continue;
+            const px = dx(pad.x);
+            const py = dy(pad.y);
+            const rDrill = pad.drill / 2;
+            if (pointInRawPolygon(px, py, poly) && minDistToRawPolygon(px, py, poly) >= rDrill + 0.06) {
+              boundaries.push({
+                isOuter: false,
+                vertices: makeCircleVertices(px, py, rDrill, 'cw'),
+              });
+            }
+          }
+          primitives.push({ kind: 'hatch', layer: 'CUT_COPPER', boundaries });
+        }
       }
     });
   });
 
-  // 5. Fiber Laser Direct Ablation Layer (LASER_ABLATE = Negative Copper Removal Zones)
+  // 5. Fiber Laser Direct Ablation Layer (LASER_ABLATE = Negative Copper Removal Zones & Isolation Channels)
   if (emitAblate) {
     const ablationPolys = buildFiberLaserAblationPolygons(design, dx, dy, finalBottomCopperPolys);
     ablationPolys.forEach((poly) => {
-      poly.forEach((ring) => {
-        const prim = ringToDxfPrimitive(ring, 'LASER_ABLATE', false);
-        if (prim) primitives.push(prim);
+      const boundaries: DxfHatchBoundary[] = [];
+      poly.forEach((ring, ringIdx) => {
+        const winding = ringIdx === 0 ? 'ccw' : 'cw';
+        const prim = ringToDxfPrimitive(ring, 'LASER_ABLATE', false, winding);
+        if (prim) {
+          primitives.push(prim);
+          if (prim.kind === 'lwpolyline') {
+            boundaries.push({ isOuter: ringIdx === 0, vertices: prim.vertices });
+          }
+        }
       });
+      if (emitHatch && boundaries.some((b) => b.isOuter)) {
+        primitives.push({ kind: 'hatch', layer: 'LASER_ABLATE', boundaries });
+      }
     });
   }
 }
@@ -882,6 +969,8 @@ function serializeDxf(primitives: DxfPrimitive[]): string {
     } else if (p.kind === 'line') {
       trackPt(p.x1, p.y1);
       trackPt(p.x2, p.y2);
+    } else if (p.kind === 'hatch') {
+      p.boundaries.forEach((b) => b.vertices.forEach((v) => trackPt(v.x, v.y)));
     } else {
       p.vertices.forEach((v) => trackPt(v.x, v.y));
     }
@@ -890,15 +979,15 @@ function serializeDxf(primitives: DxfPrimitive[]): string {
     minX = 0;
     minY = 0;
     maxX = 146;
-    maxY = 77;
+    maxY = 89;
   }
 
   const usedLayerSet = new Set(primitives.map((p) => p.layer));
   const allLayerDefs: { name: string; color: number }[] = [
-    { name: 'CUT_BORDER', color: 1 }, // Red
-    { name: 'CUT_COPPER', color: 7 }, // White/Black
-    { name: 'LASER_ABLATE', color: 6 }, // Magenta: Fiber Laser copper removal
-    { name: 'CUT_DRILL_HOLES', color: 3 }, // Green
+    { name: 'CUT_BORDER', color: 1 }, // Red: full through-cut board perimeter + M3 holes
+    { name: 'CUT_COPPER', color: 30 }, // Copper Orange: intact copper traces, pads, GND pour & 220V
+    { name: 'LASER_ABLATE', color: 6 }, // Magenta: fiber laser copper removal & isolation channels
+    { name: 'CUT_DRILL_HOLES', color: 3 }, // Green: full component pin through-holes
     { name: 'CUT_SEPARATOR', color: 2 }, // Yellow
     { name: 'ENGRAVE_GUIDE', color: 4 }, // Cyan
     { name: 'SCALE_REF_100MM', color: 5 }, // Blue
@@ -951,41 +1040,83 @@ function serializeDxf(primitives: DxfPrimitive[]): string {
     '2', 'ENTITIES'
   );
 
-  primitives.forEach((p) => {
-    if (p.kind === 'circle') {
+  // Draw HATCH fills first (LASER_ABLATE & CUT_COPPER), then outlines, then drills/borders on top
+  const hatches = primitives.filter((p): p is Extract<DxfPrimitive, { kind: 'hatch' }> => p.kind === 'hatch');
+  const polylines = primitives.filter((p): p is Extract<DxfPrimitive, { kind: 'lwpolyline' }> => p.kind === 'lwpolyline');
+  const lines = primitives.filter((p): p is Extract<DxfPrimitive, { kind: 'line' }> => p.kind === 'line');
+  const circles = primitives.filter((p): p is Extract<DxfPrimitive, { kind: 'circle' }> => p.kind === 'circle');
+
+  hatches.forEach((p) => {
+    out.push(
+      '0', 'HATCH',
+      '8', p.layer,
+      '10', '0.0',
+      '20', '0.0',
+      '30', '0.0',
+      '210', '0.0',
+      '220', '0.0',
+      '230', '1.0',
+      '2', 'SOLID',
+      '70', '1',
+      '71', '0',
+      '91', String(p.boundaries.length)
+    );
+    p.boundaries.forEach((b) => {
+      const hasBulge = b.vertices.some((v) => Math.abs(v.bulge) > 1e-6);
       out.push(
-        '0', 'CIRCLE',
-        '8', p.layer,
-        '10', fmt(p.cx),
-        '20', fmt(p.cy),
-        '30', '0.0',
-        '40', fmt(p.r)
+        '92', b.isOuter ? '3' : '2',
+        '72', hasBulge ? '1' : '0',
+        '73', '1',
+        '93', String(b.vertices.length)
       );
-    } else if (p.kind === 'line') {
-      out.push(
-        '0', 'LINE',
-        '8', p.layer,
-        '10', fmt(p.x1),
-        '20', fmt(p.y1),
-        '30', '0.0',
-        '11', fmt(p.x2),
-        '21', fmt(p.y2),
-        '31', '0.0'
-      );
-    } else {
-      out.push(
-        '0', 'LWPOLYLINE',
-        '8', p.layer,
-        '90', String(p.vertices.length),
-        '70', p.closed ? '1' : '0'
-      );
-      p.vertices.forEach((v) => {
+      b.vertices.forEach((v) => {
         out.push('10', fmt(v.x), '20', fmt(v.y));
-        if (Math.abs(v.bulge) > 1e-6) {
+        if (hasBulge) {
           out.push('42', fmt(v.bulge));
         }
       });
-    }
+      out.push('97', '0');
+    });
+    out.push('75', '0', '76', '1', '98', '0');
+  });
+
+  polylines.forEach((p) => {
+    out.push(
+      '0', 'LWPOLYLINE',
+      '8', p.layer,
+      '90', String(p.vertices.length),
+      '70', p.closed ? '1' : '0'
+    );
+    p.vertices.forEach((v) => {
+      out.push('10', fmt(v.x), '20', fmt(v.y));
+      if (Math.abs(v.bulge) > 1e-6) {
+        out.push('42', fmt(v.bulge));
+      }
+    });
+  });
+
+  lines.forEach((p) => {
+    out.push(
+      '0', 'LINE',
+      '8', p.layer,
+      '10', fmt(p.x1),
+      '20', fmt(p.y1),
+      '30', '0.0',
+      '11', fmt(p.x2),
+      '21', fmt(p.y2),
+      '31', '0.0'
+    );
+  });
+
+  circles.forEach((p) => {
+    out.push(
+      '0', 'CIRCLE',
+      '8', p.layer,
+      '10', fmt(p.cx),
+      '20', fmt(p.cy),
+      '30', '0.0',
+      '40', fmt(p.r)
+    );
   });
 
   out.push('0', 'ENDSEC', '0', 'EOF');
@@ -1005,13 +1136,12 @@ export function generatePcbLaserDxf(
       ? 'both'
       : options.includeLaserAblate === false
       ? 'copper_only'
-      : mode === 'fiber_laser_bottom'
-      ? 'ablate_only'
-      : 'copper_only');
+      : 'both');
+  const emitHatch = options.includeHatch ?? (layerScope !== 'ablate_only');
 
   if (mode === 'stencil_combo') {
     const gapMm = 16.0;
-    // Top panel: Bottom Copper Stencil
+    // Top panel: Bottom Copper + Laser Isolation Channels
     appendBoardStencilPrimitives(
       primitives,
       design,
@@ -1019,7 +1149,8 @@ export function generatePcbLaserDxf(
       0,
       design.heightMm + gapMm,
       mirrorX,
-      layerScope
+      layerScope,
+      emitHatch
     );
     // Horizontal Cut Separator Line cleanly between Top & Bottom Stencils
     const sepY = design.heightMm + gapMm / 2;
@@ -1032,7 +1163,7 @@ export function generatePcbLaserDxf(
       y2: sepY,
     });
     // Bottom panel: Drill Holes & Component Guide Stencil
-    appendBoardStencilPrimitives(primitives, design, 'guide', 0, 0, mirrorX, 'copper_only');
+    appendBoardStencilPrimitives(primitives, design, 'guide', 0, 0, mirrorX, 'copper_only', false);
   } else {
     appendBoardStencilPrimitives(
       primitives,
@@ -1041,7 +1172,8 @@ export function generatePcbLaserDxf(
       0,
       0,
       mirrorX,
-      layerScope
+      layerScope,
+      emitHatch
     );
   }
 
@@ -1069,6 +1201,7 @@ export function generatePcbLaserDxf(
   let circleCount = 0;
   let polylineCount = 0;
   let lineCount = 0;
+  let hatchCount = 0;
   let arcSegmentCount = 0;
   let totalVertices = 0;
   const layerSet = new Set<string>();
@@ -1079,6 +1212,8 @@ export function generatePcbLaserDxf(
       circleCount++;
     } else if (p.kind === 'line') {
       lineCount++;
+    } else if (p.kind === 'hatch') {
+      hatchCount++;
     } else {
       polylineCount++;
       totalVertices += p.vertices.length;
@@ -1094,6 +1229,7 @@ export function generatePcbLaserDxf(
       circleCount,
       polylineCount,
       lineCount,
+      hatchCount,
       arcSegmentCount,
       totalVertices,
       layerNames: Array.from(layerSet),

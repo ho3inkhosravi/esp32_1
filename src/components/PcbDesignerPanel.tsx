@@ -98,7 +98,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
   const [pourClearanceMm, setPourClearanceMm] = useState<number>(1.15);
   const [pourThermalRelief, setPourThermalRelief] = useState<boolean>(false);
   const [laserMirrorX, setLaserMirrorX] = useState<boolean>(true);
-  const [laserLayerScope, setLaserLayerScope] = useState<DxfLaserLayerScope>('ablate_only');
+  const [laserLayerScope, setLaserLayerScope] = useState<DxfLaserLayerScope>('both');
   const [lastExportName, setLastExportName] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
 
@@ -177,14 +177,14 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
       mode,
       mode === 'fiber_laser_bottom'
         ? { mirrorX: laserMirrorX, laserLayerScope }
-        : { mirrorX: false, laserLayerScope: 'copper_only' }
+        : { mirrorX: false, laserLayerScope: 'both' }
     );
     const suffix =
       mode === 'fiber_laser_bottom'
-        ? `fiber-laser-${laserLayerScope === 'ablate_only' ? 'INVERSE-ablate-only' : 'multi-layer'}-${laserMirrorX ? 'mirrored' : 'normal'}`
+        ? `fiber-laser-${laserLayerScope === 'ablate_only' ? 'INVERSE-ablate-only' : 'ready-complete'}-${laserMirrorX ? 'mirrored' : 'normal'}`
         : mode === 'stencil_combo'
-        ? 'laser-stencil-2panel-cut'
-        : 'laser-stencil-single';
+        ? 'laser-stencil-2panel-complete'
+        : 'laser-stencil-single-complete';
     const filename = `silentsho-pcb-${pcb.layerMode}-esp${pcb.espWidthMode}-${pcb.phaseMode}-${suffix}-1to1mm.dxf`;
     triggerBlobDownload(new Blob([dxfText], { type: 'application/dxf' }), filename);
     setLastExportName(filename);
@@ -228,7 +228,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-6">
-              نسخه مهندسی مخصوص <strong>لیزر فایبر مستقیم (<span className="font-mono" dir="ltr">LASER_ABLATE</span>)</strong> و باکس ریل‌دار <strong>فدک <span className="font-mono" dir="ltr">FB80005</span> ({pcb.widthMm}×{pcb.heightMm}mm)</strong>: مسیرهای سیم‌کشی فوق‌ضخیم (<strong>۱.۳۵ تا ۱.۸۰mm</strong>)، لاین عایق ضخیم دور همه مسیرها (<strong>{pcb.pourClearanceMm.toFixed(2)}mm</strong>) و سطح‌های خالی متصل به <strong>GND ضدنویز</strong> با ایزولاسیون کامل بخش ۲۲۰V و حریم آنتن Wi-Fi.
+              نسخه مهندسی مخصوص <strong>لیزر فایبر مستقیم (<span className="font-mono" dir="ltr">LASER_ABLATE</span>)</strong> و باکس پله‌دار ریل‌دار <strong>فدک <span className="font-mono" dir="ltr">FB80005</span> (برد بزرگ‌تر از باکس {pcb.widthMm}×{pcb.heightMm}mm)</strong>: تمام قطعات بلند داخل <strong>محفظه مرتفع مرکزی ۵ سانت (~۵۰mm)</strong>، فاصله ماژول‌ها <strong>≥۲.۳mm</strong>، تمام ورودی/خروجی‌ها (<span className="font-mono" dir="ltr">5V IN</span> + <span className="font-mono" dir="ltr">L1..L3/N</span> + <span className="font-mono" dir="ltr">RELAY NO/COM/NC</span> + <span className="font-mono" dir="ltr">COIL/SNUB</span>) روی لبه بیرون‌زده از جداره باکس (<strong>+۷.۰mm بیرون از دیواره ۸۲mm</strong>)، سنسور دما با <strong>پد لحیم مستقیم بدون کانکتور</strong> و لاین عایق <strong>{pcb.pourClearanceMm.toFixed(2)}mm</strong> با ایزولاسیون کامل ۲۲۰V.
             </p>
           </div>
 
@@ -242,8 +242,8 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               <Zap className="w-4 h-4 shrink-0" />
               <span>
                 {laserLayerScope === 'ablate_only'
-                  ? 'دانلود DXF معکوس لیزر (فقط حذف مس · آماده هاچ)'
-                  : 'دانلود DXF کامل لیزر (حذف مس + مس + برش)'}
+                  ? 'دانلود DXF خام تک‌لایه EZCAD2 (فقط حذف مس)'
+                  : 'دانلود DXF کامل و آماده لیزر (حذف مس + مس + سوراخ‌ها + برش)'}
               </span>
             </button>
             <button
@@ -271,7 +271,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-lg cursor-pointer transition-colors"
             >
               <FileCode2 className="w-4 h-4 shrink-0" />
-              <span>دانلود DXF ۲پنل (مس + راهنمای مونتاژ · ۱:۱ mm)</span>
+              <span>دانلود DXF ۲پنل (کانال لیزر + مس + راهنما)</span>
             </button>
             <button
               type="button"
@@ -280,7 +280,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-bold text-sky-950 bg-sky-100 hover:bg-sky-200 border border-sky-300 rounded-lg cursor-pointer transition-colors"
             >
               <FileCode2 className="w-4 h-4 shrink-0" />
-              <span>DXF تک‌برد (مس + سوراخ‌ها)</span>
+              <span>DXF تک‌برد از بالا (کانال لیزر + مس + سوراخ‌ها)</span>
             </button>
             <button
               type="button"
@@ -348,13 +348,11 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             </span>
             <span className="font-semibold">
               {lastExportName.includes('INVERSE-ablate-only')
-                ? `فایل معکوس خالص لیزر (فقط لایه LASER_ABLATE) دانلود شد! در EZCAD2 یا LightBurn کل فایل را انتخاب (Ctrl+A) و هاچ (Hatch) بزنید — فقط جاهای لازم می‌سوزد و تمام مسیرها و GND دست‌نخورده می‌ماند.`
+                ? `فایل خام تک‌لایه EZCAD2 (فقط LASER_ABLATE با جهت پیچش استاندارد CCW/CW) دانلود شد! کل فایل را انتخاب (Ctrl+A) و هاچ بزنید — فقط لاین‌های جداسازی می‌سوزد و تمام مسیرها، GND و ۲۲۰V سالم می‌ماند.`
                 : lastExportName.includes('fiber-laser-INVERSE')
                 ? `تصویر/وکتور معکوس خالص (مشکی = بخش حذف مس توسط لیزر | سفید = مس سالم باقی‌مانده) آماده حکاکی است.`
-                : lastExportName.includes('fiber-laser')
-                ? `فایل چندلایه لیزر فایبر آماده است! لایه LASER_ABLATE (بنفش) را هاچ بزنید تا فقط لاین‌های عایق ضخیم و فضای غیرمس بسوزد.`
                 : lastExportName.endsWith('.dxf')
-                ? `فایل DXF با واحد دقیق میلی‌متر (۱:۱ · ابعاد برد ${pcb.widthMm}×${pcb.heightMm}mm) و کمان‌های دایره‌ای نرم (بدون چندضلعی) آماده ارسال به لیزر است!`
+                ? `فایل DXF کامل آماده است! بنفش پر (LASER_ABLATE) = محل سوختن و کانال‌کشی لیزر | نارنجی پر (CUT_COPPER) = مس سالم (مسیرها + GND + 220V) | سبز (CUT_DRILL_HOLES) = ${pcb.pads.length} سوراخ قطعات | قرمز (CUT_BORDER) = برش دور برد + ۲ سوراخ ۳.۲mm پیچ M3.`
                 : lastExportName.includes('triple_bottom')
                 ? `${a4BoardCopies} عدد برد دقیق ${pcb.widthMm}×${pcb.heightMm}mm فقط مس زیر در یک برگه A4 آماده است — پرینت روی Actual Size (100%) بگذارید و خط‌کش ۱۰.۰ سانتی بالای صفحه را چک کنید.`
                 : `هنگام پرینت PDF حتماً Actual Size (100%) را بزنید و خط‌کش افقی ۱۴.۰ سانتی و عمودی ${(pcb.heightMm / 10).toFixed(1)} سانتی را چک کنید!`}
@@ -477,7 +475,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               ))}
             </div>
             <p className="text-[11px] text-slate-500 leading-5">
-              برق‌دهی برد فقط با کابل <strong>Micro-USB</strong> انجام می‌شود و کانکتور اضافه <span dir="ltr">5V IN</span> به‌طور کامل حذف شده است.
+              تغذیه ۵V برد هم از پورت <strong>Micro-USB</strong> و هم از <strong>ترمینال پیچ‌خور <span dir="ltr">5V IN</span> بیرون از باکس</strong> قابل اتصال است.
             </p>
           </div>
 
@@ -621,19 +619,6 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                data-testid="btn-laser-scope-ablate"
-                onClick={() => setLaserLayerScope('ablate_only')}
-                aria-pressed={laserLayerScope === 'ablate_only'}
-                className={`px-2 py-1.5 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
-                  laserLayerScope === 'ablate_only'
-                    ? 'bg-fuchsia-800 text-white border-fuchsia-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                }`}
-              >
-                معکوس: فقط حذف مس (آماده هاچ)
-              </button>
-              <button
-                type="button"
                 data-testid="btn-laser-scope-both"
                 onClick={() => setLaserLayerScope('both')}
                 aria-pressed={laserLayerScope === 'both'}
@@ -643,7 +628,20 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                 }`}
               >
-                چندلایه (حذف مس + مس + برش)
+                کامل + هاچ رنگی (مس + لیزر + سوراخ)
+              </button>
+              <button
+                type="button"
+                data-testid="btn-laser-scope-ablate"
+                onClick={() => setLaserLayerScope('ablate_only')}
+                aria-pressed={laserLayerScope === 'ablate_only'}
+                className={`px-2 py-1.5 rounded-md text-[11px] font-bold border transition-colors cursor-pointer ${
+                  laserLayerScope === 'ablate_only'
+                    ? 'bg-fuchsia-800 text-white border-fuchsia-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                فقط حذف مس (خام EZCAD2)
               </button>
             </div>
             <div className="grid grid-cols-2 gap-1.5 pt-0.5">
@@ -686,9 +684,9 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             </div>
           </div>
           <div className="border border-slate-200 rounded-lg px-3.5 py-2.5 bg-white">
-            <div className="text-[11px] text-slate-500">مساحت کل (بدون بیرون‌زدگی)</div>
+            <div className="text-[11px] text-slate-500">مساحت فیبر / بیرون‌زدگی از جداره باکس</div>
             <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5 tabular-nums" dir="ltr">
-              {pcb.areaCm2} cm²
+              {pcb.areaCm2} cm² · +{(pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)}mm OUT
             </div>
           </div>
           <div className="border border-slate-200 rounded-lg px-3.5 py-2.5 bg-white">
@@ -796,7 +794,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
         <div className="p-3 sm:p-4 bg-slate-100 overflow-x-auto" dir="ltr">
           <svg
             data-testid="pcb-svg"
-            viewBox={`-15 -14 ${pcb.widthMm + 22} ${pcb.heightMm + 25}`}
+            viewBox={`-15 -14 ${pcb.widthMm + 22} ${pcb.heightMm + 31}`}
             className="w-full max-w-[960px] mx-auto h-auto block rounded-lg shadow-sm"
             style={{ backgroundColor: isLightCanvas ? '#ffffff' : '#0b1510' }}
           >
@@ -843,7 +841,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             {/* Left VERTICAL Calibration Ruler in mm */}
             <g data-testid="pcb-ruler-vertical">
               <line x1={-4.2} y1={0} x2={-4.2} y2={pcb.heightMm} stroke={isLightCanvas ? '#334155' : '#94a3b8'} strokeWidth={0.28} />
-              {[0, 10, 20, 30, 40, 50, 60, 70, pcb.heightMm].map((tickMm) => (
+              {[0, 10, 20, 30, 40, 50, 60, 70, 80, pcb.heightMm].map((tickMm) => (
                 <g key={`v-tick-${tickMm}`}>
                   <line
                     x1={-5.6}
@@ -922,6 +920,73 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                     strokeDasharray="1.8 1.2"
                     opacity={0.9}
                   />
+
+                  {/* FB80005 Stepped Tall Dome & Outer Box Wall Overlays (Assembly View Only) */}
+                  {effectiveViewMode === 'assembly' && (
+                    <g data-testid="pcb-fb80005-enclosure-overlay" opacity={0.85}>
+                      {pcb.heightZones
+                        .filter((z) => z.id === 'zone-center-tall')
+                        .map((zone) => (
+                          <g key={zone.id}>
+                            <rect
+                              x={0.4}
+                              y={zone.y}
+                              width={pcb.widthMm - 0.8}
+                              height={zone.height}
+                              fill="#10b981"
+                              fillOpacity={0.045}
+                              stroke="#34d399"
+                              strokeWidth={0.28}
+                              strokeDasharray="2.2 1.4"
+                            />
+                            <text
+                              x={71.0}
+                              y={zone.y + zone.height - 1.4}
+                              textAnchor="middle"
+                              fontSize={1.3}
+                              fontWeight="bold"
+                              fontFamily="JetBrains Mono, monospace"
+                              fill="#6ee7b7"
+                              stroke="#090d16"
+                              strokeWidth={0.75}
+                              strokeLinejoin="round"
+                              paintOrder="stroke"
+                            >
+                              50mm CENTER TALL DOME (y=15..65mm)
+                            </text>
+                          </g>
+                        ))}
+                      <line
+                        x1={0}
+                        y1={pcb.enclosureOuterBottomY}
+                        x2={pcb.widthMm}
+                        y2={pcb.enclosureOuterBottomY}
+                        stroke="#fbbf24"
+                        strokeWidth={0.42}
+                        strokeDasharray="2.4 1.2"
+                      />
+                      <text
+                        x={2.4}
+                        y={pcb.enclosureOuterBottomY + 2.9}
+                        textAnchor="start"
+                        fontSize={1.15}
+                        fontWeight="bold"
+                        fontFamily="JetBrains Mono, monospace"
+                        fill="#fde68a"
+                        stroke="#090d16"
+                        strokeWidth={0.75}
+                        strokeLinejoin="round"
+                        paintOrder="stroke"
+                      >
+                        <tspan x={2.4} dy={0}>
+                          FB80005 WALL (y={pcb.enclosureOuterBottomY}mm)
+                        </tspan>
+                        <tspan x={2.4} dy={1.75}>
+                          +{(pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)}mm OUTSIDE APRON
+                        </tspan>
+                      </text>
+                    </g>
+                  )}
                 </>
               )}
 
@@ -971,9 +1036,9 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 <>
                   <text
                     x={pcb.keepoutAntennaRect.x + pcb.keepoutAntennaRect.width / 2}
-                    y={pcb.keepoutAntennaRect.y + 5.6}
+                    y={pcb.keepoutAntennaRect.y + 5.3}
                     textAnchor="middle"
-                    fontSize={1.55}
+                    fontSize={1.18}
                     fontFamily="JetBrains Mono, monospace"
                     fill="#7dd3fc"
                     stroke={isFiberLaser ? '#1c1917' : '#0b1510'}
@@ -1160,52 +1225,6 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 );
               })}
 
-            {/* Overhanging Module Bodies (Assembly View Only — Shows Outward ZMPT & Relay Bodies!) */}
-            {showSilkscreen &&
-              pcb.components.map((comp) => {
-                if (!comp.active || !comp.overhang) return null;
-                const oh = comp.overhang;
-                return (
-                  <g key={`${comp.id}-overhang`} opacity={0.85}>
-                    <rect
-                      x={oh.x}
-                      y={oh.y}
-                      width={oh.width}
-                      height={oh.height}
-                      rx={1.0}
-                      fill="#1e293b"
-                      fillOpacity={0.35}
-                      stroke="#94a3b8"
-                      strokeWidth={0.3}
-                      strokeDasharray="1.4 0.9"
-                    />
-                    <text
-                      x={oh.x + oh.width / 2 + (oh.width > oh.height ? 2.5 : 0)}
-                      y={oh.y + oh.height / 2 + (oh.height > oh.width ? 4.0 : 0.7)}
-                      textAnchor="middle"
-                      fontSize={1.9}
-                      fontWeight="bold"
-                      fontFamily="JetBrains Mono, monospace"
-                      fill="#cbd5e1"
-                    >
-                      {oh.width > oh.height ? oh.label : 'RELAY'}
-                    </text>
-                    {oh.height > oh.width && (
-                      <text
-                        x={oh.x + oh.width / 2}
-                        y={oh.y + oh.height / 2 + 7.5}
-                        textAnchor="middle"
-                        fontSize={1.5}
-                        fontFamily="JetBrains Mono, monospace"
-                        fill="#94a3b8"
-                      >
-                        NO/COM/NC
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-
             {/* Component Silkscreen Outlines & Non-Overlapping Labels (ON TOP) */}
             {showSilkscreen &&
               pcb.components.map((comp) => {
@@ -1226,12 +1245,20 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                   );
                 }
                 const isSnubPart = comp.id.includes('snub');
+                const isHvTerm =
+                  comp.id === 'conn-snubber' ||
+                  comp.id.startsWith('conn-ac-') ||
+                  comp.id === 'conn-relay-out';
                 const borderCol = isDrillGuide
-                  ? comp.kind === 'varistor' || isSnubPart
+                  ? comp.kind === 'varistor' || isSnubPart || isHvTerm
                     ? '#9f1239'
                     : '#1e293b'
-                  : comp.kind === 'varistor' || isSnubPart
+                  : comp.kind === 'varistor' || isSnubPart || isHvTerm
                   ? '#fb7185'
+                  : comp.id === 'conn-5v'
+                  ? '#34d399'
+                  : comp.kind === 'solder_pads'
+                  ? '#fb923c'
                   : comp.kind === 'zmpt' || comp.kind === 'relay'
                   ? '#cbd5e1'
                   : comp.kind === 'resistor'
@@ -1257,13 +1284,13 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 } else if (comp.id === 'mod-relay') {
                   labelX = comp.x + comp.width / 2;
                   labelY = comp.y + 18.0;
-                } else if (comp.id === 'conn-snubber') {
+                } else if (comp.kind === 'terminal') {
                   labelX = comp.x + comp.width / 2;
-                  labelY = comp.y - 1.2;
+                  labelY = comp.y - 1.1;
                   anchor = 'middle';
                 } else if (comp.id === 'conn-ds18b20') {
-                  labelX = comp.x - 1.2;
-                  labelY = comp.y + 3.0;
+                  labelX = comp.x - 1.1;
+                  labelY = comp.y + 2.3;
                   anchor = 'end';
                 } else if (comp.id === 'comp-cap100n') {
                   labelX = comp.x - 1.0;
@@ -1271,7 +1298,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                   anchor = 'end';
                 } else if (comp.id === 'comp-cap1000') {
                   labelX = comp.x + comp.width / 2;
-                  labelY = comp.y + 2.8;
+                  labelY = comp.y + 4.0;
                   anchor = 'middle';
                 } else if (comp.id === 'comp-snub-cap') {
                   labelX = comp.x + comp.width / 2;
@@ -1284,9 +1311,9 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 } else if (comp.kind === 'cap') {
                   labelY = comp.y + comp.height + 1.8;
                 } else if (comp.id === 'res-temp-4k7') {
-                  labelX = comp.x - 1.0;
-                  labelY = comp.y + 1.9;
-                  anchor = 'end';
+                  labelX = comp.x + comp.width / 2;
+                  labelY = comp.y + comp.height + 2.3;
+                  anchor = 'middle';
                 } else if (comp.id === 'res-relay-pd') {
                   labelX = comp.x + comp.width / 2;
                   labelY = comp.y + 4.8;
@@ -1324,8 +1351,12 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                       fill={
                         isDrillGuide
                           ? 'none'
-                          : isSnubPart || comp.kind === 'varistor'
+                          : isSnubPart || comp.kind === 'varistor' || isHvTerm
                           ? '#f43f5e'
+                          : comp.id === 'conn-5v'
+                          ? '#10b981'
+                          : comp.kind === 'solder_pads'
+                          ? '#f97316'
                           : comp.kind === 'resistor'
                           ? '#f59e0b'
                           : '#ffffff'
@@ -1333,55 +1364,51 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                       fillOpacity={
                         isDrillGuide
                           ? 0
-                          : isSnubPart || comp.kind === 'varistor'
+                          : isSnubPart || comp.kind === 'varistor' || isHvTerm
+                          ? 0.16
+                          : comp.id === 'conn-5v'
+                          ? 0.16
+                          : comp.kind === 'solder_pads'
                           ? 0.14
                           : comp.kind === 'resistor'
                           ? 0.12
                           : 0.03
                       }
                       stroke={borderCol}
-                      strokeWidth={0.3}
+                      strokeWidth={comp.kind === 'terminal' ? 0.34 : 0.3}
                     />
-                    {/* Bottom screw-terminal visual markers for ZMPT & Relay inside FB80005 bottom bay */}
-                    {!isDrillGuide && (comp.kind === 'zmpt' || comp.id === 'mod-relay') && (
-                      <rect
-                        x={comp.x + 2.0}
-                        y={comp.y + comp.height - 9.0}
-                        width={comp.width - 4.0}
-                        height={8.2}
-                        rx={0.4}
-                        fill={comp.kind === 'zmpt' ? '#10b981' : '#3b82f6'}
-                        fillOpacity={0.22}
-                        stroke={comp.kind === 'zmpt' ? '#34d399' : '#60a5fa'}
-                        strokeWidth={0.25}
-                      />
-                    )}
                     <text
                       x={labelX}
                       y={labelY}
                       textAnchor={anchor}
                       fontSize={
-                        comp.kind === 'resistor' || comp.id === 'comp-cap100n'
+                        comp.kind === 'terminal'
                           ? 1.35
+                          : comp.kind === 'resistor' || comp.id === 'comp-cap100n' || comp.id === 'conn-ds18b20'
+                          ? 1.3
                           : comp.kind === 'esp32' || comp.kind === 'zmpt' || comp.id === 'mod-relay' || isSnubPart || comp.kind === 'varistor'
                           ? 1.65
-                          : 1.8
+                          : 1.75
                       }
                       fontWeight="bold"
                       fontFamily="JetBrains Mono, monospace"
                       fill={
                         isDrillGuide
-                          ? isSnubPart || comp.kind === 'varistor'
+                          ? isSnubPart || comp.kind === 'varistor' || isHvTerm
                             ? '#9f1239'
                             : '#0f172a'
-                          : isSnubPart || comp.kind === 'varistor'
+                          : isSnubPart || comp.kind === 'varistor' || isHvTerm
                           ? '#fecdd3'
+                          : comp.id === 'conn-5v'
+                          ? '#6ee7b7'
+                          : comp.kind === 'solder_pads'
+                          ? '#fed7aa'
                           : comp.kind === 'resistor'
                           ? '#fde68a'
                           : '#f8fafc'
                       }
                     >
-                      {comp.kind === 'esp32' ? 'ESP32 (USB TOP)' : comp.label}
+                      {comp.label}
                     </text>
                     {comp.subLabel &&
                       !isSnubPart &&
@@ -1391,7 +1418,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                             comp.kind === 'esp32' || comp.kind === 'zmpt' || comp.id === 'mod-relay'
                               ? labelX
                               : comp.id === 'conn-ds18b20'
-                              ? comp.x - 1.2
+                              ? comp.x - 1.1
                               : comp.id === 'comp-cap100n'
                               ? comp.x - 1.0
                               : comp.x + comp.width / 2
@@ -1403,12 +1430,14 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                               ? comp.y + 20.6
                               : comp.id === 'mod-relay'
                               ? comp.y + 20.6
+                              : comp.kind === 'terminal'
+                              ? comp.y + comp.height + 1.8
                               : comp.id === 'conn-ds18b20'
-                              ? comp.y + 4.8
+                              ? comp.y + 4.1
                               : comp.id === 'comp-cap100n'
                               ? comp.y + 4.0
                               : comp.id === 'comp-cap1000'
-                              ? comp.y + 8.0
+                              ? comp.y + 8.4
                               : comp.kind === 'cap'
                               ? comp.y + comp.height + 3.4
                               : comp.y + comp.height - 1.2
@@ -1420,9 +1449,11 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                           }
                           fontSize={
                             comp.id === 'comp-cap1000'
-                              ? 0.85
+                              ? 0.78
+                              : comp.kind === 'terminal'
+                              ? 1.05
                               : comp.id === 'conn-ds18b20' || comp.id === 'comp-cap100n'
-                              ? 1.0
+                              ? 0.95
                               : 1.3
                           }
                           fontFamily="JetBrains Mono, monospace"
@@ -1455,13 +1486,21 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 let lblY = midY - 1.2;
                 let lblAnchor: 'start' | 'middle' | 'end' = 'middle';
                 if (j.id === 'J3V3') {
-                  lblX = midX + 2.0;
-                  lblY = midY + 2.6;
-                  lblAnchor = 'start';
+                  lblX = j.x1 + (j.x2 - j.x1) * 0.86;
+                  lblY = j.y1 + (j.y2 - j.y1) * 0.86 - 1.8;
+                  lblAnchor = 'middle';
                 } else if (j.id === 'J_3V3_Z') {
                   lblX = midX - 2.0;
                   lblY = midY - 1.6;
                   lblAnchor = 'end';
+                } else if (j.id === 'J5V') {
+                  lblX = j.x1 - 1.6;
+                  lblY = j.y1 - 1.6;
+                  lblAnchor = 'end';
+                } else if (j.id === 'J_REL') {
+                  lblX = midX;
+                  lblY = midY - 1.5;
+                  lblAnchor = 'middle';
                 } else if (isVerticalJmp) {
                   lblX = j.x1 + 1.4;
                   lblY = midY + 0.6;
@@ -1528,16 +1567,16 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             {!isLightCanvas && (
               <text
                 x={pcb.widthMm / 2}
-                y={pcb.heightMm + 6.8}
+                y={pcb.heightMm + 11.8}
                 textAnchor="middle"
-                fontSize={1.85}
+                fontSize={1.75}
                 fontWeight="bold"
                 fontFamily="JetBrains Mono, monospace"
                 fill="#cbd5e1"
               >
                 {isFiberLaser
                   ? `FIBER LASER VIEW (${laserMirrorX ? 'MIRRORED COPPER-UP' : 'TOP-DOWN'}) · LAYER: LASER_ABLATE = DARK CARVED ZONES · GOLD = COPPER`
-                  : 'TOP BAY: MICRO-USB + DS18B20  |  BOTTOM BAY: 3x ZMPT · RELAY (NO/COM/NC) · 4P COIL/SNUB  |  FB80005 ZERO-OVERHANG'}
+                  : `FB80005 CENTER 5CM DOME (y=15..65mm)  |  >=2.3mm MODULE GAPS  |  +7.0mm PROTRUDING BOARD (ALL SCREW TERMINALS OUTSIDE 82mm WALL)`}
               </text>
             )}
           </svg>
@@ -1585,13 +1624,13 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
           </div>
           <ol className="list-decimal pr-5 space-y-2 text-xs sm:text-sm text-slate-700 leading-6">
             <li>
-              <strong>واردکردن فایل لیزر فایبر (<span className="font-mono" dir="ltr">DXF 1:1 mm</span>):</strong> فایل <span className="font-mono font-bold" dir="ltr">fiber-laser-gnd-pour...dxf</span> را در <span dir="ltr">EZCAD2</span> یا <span dir="ltr">LightBurn</span> باز کنید. ابتدا طول لایه <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">SCALE_REF_100MM</code> (آبی) را چک کنید که دقیقاً <strong>۱۰۰.۰۰mm</strong> باشد.
+              <strong>واردکردن فایل کامل DXF (<span className="font-mono" dir="ltr">1:1 mm</span>):</strong> فایل DXF را در AutoCAD، CorelDRAW، LightBurn یا EZCAD2 باز کنید. مساحت پرشده <strong>بنفش (<span dir="ltr">LASER_ABLATE</span>)</strong> دقیقاً محل سوختن و کانال‌کشی لیزر و مساحت پرشده <strong>نارنجی (<span dir="ltr">CUT_COPPER</span>)</strong> دقیقاً مس سالم باقی‌مانده (مسیرها، GND و ۲۲۰V) است. ابتدا طول <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">SCALE_REF_100MM</code> (آبی) را چک کنید که دقیقاً <strong>۱۰۰.۰۰mm</strong> باشد.
             </li>
             <li>
-              <strong>تنظیم هاچ روی لایه <code className="font-mono bg-fuchsia-100 text-fuchsia-950 px-1 rounded" dir="ltr">LASER_ABLATE</code> (بنفش):</strong> فقط به لایه بنفش هاچ دوطرفه (<span dir="ltr">Cross-Hatch 0.03–0.05mm</span>) بدهید. لیزر تمام لاین‌های جداسازی <strong>{pcb.pourClearanceMm.toFixed(2)}mm</strong>، فضای ۲۲۰V اسنابر و حریم آنتن Wi-Fi را می‌سوزاند و <strong>مس مسیرهای ضخیم (۱.۳۵–۱.۸۰mm) + سپر GND یکپارچه</strong> دست‌نخورده و سالم باقی می‌مانند!
+              <strong>حذف مس فقط روی <code className="font-mono bg-fuchsia-100 text-fuchsia-950 px-1 rounded" dir="ltr">LASER_ABLATE</code> (بنفش):</strong> در نرم‌افزار لیزر فقط لایه بنفش را فعال/هاچ (<span dir="ltr">Cross-Hatch 0.03–0.05mm</span>) کنید (یا از حالت <em>فقط حذف مس EZCAD2</em> استفاده کنید). لیزر تمام لاین‌های کانال‌کشی <strong>{pcb.pourClearanceMm.toFixed(2)}mm</strong>، ایزولاسیون بخش ۲۲۰V اسنابر و حریم آنتن Wi-Fi را می‌سوزاند و <strong>مس مسیرهای ضخیم (۱.۳۵–۱.۸۰mm) + سپر GND + مسیرهای ۲۲۰V</strong> دست‌نخورده و سالم باقی می‌مانند!
             </li>
             <li>
-              <strong>سوراخ‌کاری و برش دور (<span className="font-mono" dir="ltr">CUT_DRILL_HOLES</span> + <span className="font-mono" dir="ltr">CUT_BORDER</span>):</strong> برای علامت‌زنی محل مته روی مرکز پدها، لایه سبز را با توان ملایم روی مس خال بزنید؛ سپس با مته <strong>۰.۹ یا ۱.۰mm</strong> (اسنابر ۱.۲mm) و ۲ سوراخ قطری <strong>M3 (۳.۲mm)</strong> را سوراخ کنید. از اسپری تمیزکننده پس از حکاکی و شست‌وشو با استون استفاده کنید.
+              <strong>سوراخ‌کاری کامل و برش دور (<span className="font-mono" dir="ltr">CUT_DRILL_HOLES</span> + <span className="font-mono" dir="ltr">CUT_BORDER</span>):</strong> همه <strong>{pcb.pads.length} سوراخ کامل پایه‌های قطعات</strong> روی لایه <strong>سبز (<span dir="ltr">CUT_DRILL_HOLES</span>)</strong> و خط برش دور برد ({pcb.widthMm}×{pcb.heightMm}mm) به‌همراه <strong>۲ سوراخ قطری پیچ M3 (۳.۲mm)</strong> روی لایه <strong>قرمز (<span dir="ltr">CUT_BORDER</span>)</strong> قرار دارند تا دقیقاً بدانید کجاها باید کامل سوراخ بخورد.
             </li>
             <li>
               <strong>چاپ اسید خانگی (PDF A4 1:1):</strong> اگر با چاپگر لیزری و اتو می‌زنید، فایل PDF را با <strong>Actual Size (100%)</strong> چاپ کنید و خط‌کش ۱۴.۰ سانتی را بررسی کنید؛ تمام مسیرهای ضخیم و پدهای اشکی + صفحه GND با {pcb.pourThermalRelief ? '۴ پل حرارتی' : 'اتصال کامل یکپارچه'} آماده اسیدکاری سریع هستند.
@@ -1627,9 +1666,9 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 </p>
               </div>
               <div className="bg-white border border-emerald-200 rounded-lg p-3.5 space-y-1">
-                <div className="font-bold text-slate-900">۲. سایز جمع‌وجور ({pcb.widthMm}×{pcb.heightMm}mm) + ۲ سوراخ پیچ ۳ میل (M3)</div>
+                <div className="font-bold text-slate-900">۲. جانمایی محفظه ۵ سانت فدک FB80005 + ترمینال بیرون از باکس</div>
                 <p>
-                  طول و عرض برد جمع‌وجور طراحی شده (بخش اسنابر هم جمع‌تر شده و سنسور DS18B20 و مقاومتش بالای اسنابر رفته‌اند تا خطوط زیرشان کاملاً باز باشند) و به‌جای ۴ سوراخ، فقط <strong>۲ سوراخ قطری</strong> (بالا-راست و پایین-چپ) مخصوص پیچ <strong>۳ میل (<span dir="ltr">Ø3.2mm</span>)</strong> قرار داده شده است.
+                  کل ماژول‌های بلند (<span dir="ltr">ESP32</span>، خازن‌ها، <span dir="ltr">ZMPT</span>، رله و اسنابر) داخل محفظه مرتفع مرکزی ۵ سانت (<span dir="ltr">~50mm</span>) با فاصله ۲.۳ تا ۲.۶mm از هم قرار گرفته‌اند و هر ۶ ترمینال پیچ‌خور (<span dir="ltr">5V IN</span> + ۳فاز + رله + اسنابر) روی لبه <strong>+۷.۰mm بیرون‌زده</strong> از دیواره ۸۲mm باکس نشسته‌اند + <strong>۲ سوراخ قطری <span dir="ltr">M3 (Ø3.2mm)</span></strong>.
                 </p>
               </div>
               <div className="bg-white border border-emerald-200 rounded-lg p-3.5 space-y-1">
@@ -1731,13 +1770,13 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
         </div>
         )}
 
-        {/* Column 3: Micro-USB Power + Contactor/Snubber Technical Verification */}
+        {/* Column 3: 5V Power Terminal / Micro-USB + Contactor/Snubber Technical Verification */}
         <div className="bg-sky-50/70 border-2 border-sky-300 rounded-xl p-5 space-y-3">
           <h2 className="text-base font-extrabold text-sky-950">
-            چک تخصصی تغذیه Micro-USB و سیم‌کشی کنتاکتور/اسنابر
+            چک تخصصی تغذیه ۵V (ترمینال بیرون باکس / Micro-USB) و اسنابر
           </h2>
           <p className="text-xs text-slate-800 leading-6">
-            <strong>۱. تغذیه مستقیم Micro-USB (کانکتور اضافه حذف شد):</strong> پورت Micro-USB از دیود <code className="font-mono bg-white px-1 rounded" dir="ltr">J107</code> به پایه <code className="font-mono bg-white px-1 rounded" dir="ltr">V5</code> برق می‌دهد و خازن <strong>1000µF</strong> جریان لحظه‌ای رله و وای‌فای را تامین می‌کند (حتماً آداپتور ۵V ۱A/۲A سالم و کابل USB کوتاه باکیفیت استفاده کنید).
+            <strong>۱. ورودی دوگانه ۵V (ترمینال <span dir="ltr">5V IN</span> بیرون باکس + Micro-USB):</strong> علاوه بر پورت Micro-USB روی برد <span dir="ltr">ESP32</span>، ترمینال پیچ‌خور ۲پین <code className="font-mono bg-white px-1 rounded" dir="ltr">5V IN (+5V / GND)</code> روی لبه بیرون‌زده برد قرار گرفته تا سیم آداپتور ۵V بیرون از باکس مستقیم پیچ شود و خازن <strong>1000µF</strong> تغذیه را تثبیت کند.
           </p>
           <ul className="list-disc pr-4 space-y-1.5 text-xs text-slate-700 leading-6">
             <li>
@@ -1788,23 +1827,23 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
-              <div className="font-bold text-slate-900">گام ۳ — هدرهای محفظه بالا و پایین باکس FB80005</div>
+              <div className="font-bold text-slate-900">گام ۳ — نصب ماژول‌ها در محفظه ۵ سانت + ترمینال‌های بیرون از باکس</div>
               <p>
-                ۲ ردیف هدر ۱۹ پین <strong>ESP32</strong> (عرض <span className="font-mono font-bold" dir="ltr">{pcb.espWidthMode}mm</span>، با پورت Micro-USB رو به لبه بالا)، هدر ۳پین <strong>DS18B20</strong> در لبه بالا، و ۳ ماژول <strong>ZMPT101B</strong> + ماژول <strong>رله</strong> (ترمینال پیچ‌خور رو به لبه پایین) همگی از <strong>زیر برد</strong> لحیم شوند.
+                ۲ ردیف هدر ۱۹ پین <strong>ESP32</strong> (عرض <span className="font-mono font-bold" dir="ltr">{pcb.espWidthMode}mm</span> در مرکز ۵ سانتی)، ۳ پد لحیم مستقیم سنسور دمای <strong>DS18B20 (بدون کانکتور)</strong> در بالا-راست، ۳ ماژول <strong>ZMPT101B</strong> + رله <strong>JQC3F</strong> با فاصله ≥۲.۳mm در بخش مرکزی و ترمینال‌های پیچ‌خور (<span dir="ltr">5V IN, L1..L3/N, RELAY OUT, COIL/SNUB</span>) روی لبه +۷.۰mm بیرون از باکس از <strong>زیر برد</strong> لحیم شوند.
               </p>
             </div>
 
             <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-3.5 space-y-1.5">
-              <div className="font-bold text-rose-950">گام ۴ — مونتاژ اسنابر ۲۲۰V (سمت راست) + جاگذاری در باکس</div>
+              <div className="font-bold text-rose-950">گام ۴ — مونتاژ اسنابر ۲۲۰V + پل کوتاه خروجی ماژول‌ها</div>
               <p>
-                وریستور <code className="font-mono" dir="ltr">14D431K</code>، خازن <code className="font-mono" dir="ltr">X2 104K</code> و ترمینال ۴پین <code className="font-mono" dir="ltr">COIL/SNUB</code> (ردیف پایین کنار رله) را از <strong>زیر برد</strong> لحیم کنید. پس از قرارگیری در <span dir="ltr">FB80005</span> همه ترمینال‌ها و پورت USB کاملاً در دسترس هستند.
+                وریستور <code className="font-mono" dir="ltr">14D431K</code> و خازن <code className="font-mono" dir="ltr">X2 104K</code> در محفظه ۵ سانت نصب شوند. دو ترمینال AC هر ماژول <span dir="ltr">ZMPT</span> و ۳ پایه <span dir="ltr">NO/COM/NC</span> رله با سیم کوتاه به پدهای پل (<span dir="ltr">y=75.8mm</span>) داخل باکس وصل می‌شوند تا تمام پیچ‌بست سیم‌های ورودی روی لبه بیرون‌زده <span dir="ltr">(y=85.0mm)</span> انجام شود.
               </p>
             </div>
           </div>
 
           <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3.5 text-xs text-emerald-950 leading-6">
             <strong>گام ۵ — خازن 1000µF + تست ۵۰ ثانیه‌ای DT832 قبل از زدن برق ۲۲۰V:</strong>
-            {' '}پایه بلندتر <span dir="ltr">1000µF</span> (+) در پد مربع و خط (–) در دایره باشد. با مولتی‌متر بین <span dir="ltr">V5</span> و <span dir="ltr">GND</span> اتصالی نباشد و بین بخش <span dir="ltr">COIL/SNUB</span> و بخش ۵V هیچ ارتباطی نباشد؛ سپس با کابل Micro-USB (بدون ۲۲۰V) روی <span dir="ltr">G34/G35/G32</span> ولتاژ <strong><span dir="ltr">1.15–1.35V</span></strong> ببینید.
+            {' '}پایه بلندتر <span dir="ltr">1000µF</span> (+) در پد مربع و خط (–) در دایره باشد. با مولتی‌متر بین <span dir="ltr">V5</span> و <span dir="ltr">GND</span> اتصالی نباشد و بین بخش <span dir="ltr">COIL/SNUB</span> و بخش ۵V هیچ ارتباطی نباشد؛ سپس با تغذیه ۵V (از ترمینال <span dir="ltr">5V IN</span> یا Micro-USB، بدون ۲۲۰V) روی <span dir="ltr">G34/G35/G32</span> ولتاژ <strong><span dir="ltr">1.15–1.35V</span></strong> ببینید.
           </div>
         </div>
 
@@ -1812,10 +1851,10 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
         <div className="bg-slate-900 text-slate-100 rounded-xl p-5 space-y-3 flex flex-col justify-between">
           <div className="space-y-2.5">
             <div className="text-xs font-bold text-emerald-400">
-              تطبیق با باکس ریل‌دار فدک FB80005 ({pcb.widthMm}×{pcb.heightMm}mm):
+              تطبیق کامل با باکس پله‌دار فدک FB80005 ({pcb.widthMm}×{pcb.heightMm}mm):
             </div>
             <p className="text-xs text-slate-300 leading-6">
-              کل ماژول‌ها (<span dir="ltr">ESP32 + 3×ZMPT + Relay + Snubber</span>) بدون بیرون‌زدگی روی فیبر <strong className="text-emerald-300" dir="ltr">{pcb.widthMm}×{pcb.heightMm}mm</strong> جای می‌گیرند تا داخل <strong className="text-white" dir="ltr">FB80005 (157×87×58mm)</strong> با دسترسی کامل پیچ‌گوشتی به تمام ترمینال‌ها بنشیند. همه پایه‌ها ۱۰۰٪ از <strong className="text-white">زیر برد</strong> لحیم می‌شوند.
+              کل قطعات بلند (<span dir="ltr">ESP32 + 1000µF + C_SNUB + RV1 + 3×ZMPT + Relay</span>) داخل محفظه مرتفع مرکزی ۵ سانت (<span dir="ltr">~50mm</span>) بدون برخورد با پله‌های کوتاه درپوش و با فاصله ≥۲.۳mm می‌نشینند و برد با <strong className="text-emerald-300" dir="ltr">+7.0mm</strong> بیرون‌زدگی از دیواره <span dir="ltr">82mm</span> باکس، کل ترمینال‌ها را برای پیچ‌بست و سیم‌کشی در دسترس قرار می‌دهد.
             </p>
             <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5 text-[11px] text-slate-300 space-y-1 leading-5">
               <div className="font-bold text-amber-300">مقایسه مدل‌های مشابه در fadakpcb.ir:</div>

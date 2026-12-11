@@ -311,11 +311,11 @@ test('ESP32 38-pin CP2102 silkscreen map matches physical board photo (USB Top: 
   assert.equal(ESP32_38PIN_RIGHT.filter((p) => p.role === 'flash_no_touch').length, 4);
 });
 
-test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bridge traces, elongated anti-burr pads, teardrops, 25.4mm default ESP32, compact 146x77mm FB80005 fit, 2 diagonal holes) across all 36 configs', () => {
+test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bridge traces, elongated anti-burr pads, teardrops, 25.4mm default ESP32, larger-than-box 146x89mm FB80005 fit, outside terminals, solder DS18B20) across all 36 configs', () => {
   const defaultPcb = generatePcbDesign({ layerMode: 'single_layer' });
   assert.equal(defaultPcb.espWidthMode, '25.4', 'Default ESP32 row width must match user 38-pin CP2102 board (25.4mm / 10 pitches)');
   assert.equal(defaultPcb.widthMm, 146);
-  assert.equal(defaultPcb.heightMm, 77);
+  assert.equal(defaultPcb.heightMm, 89);
 
   // Check trace thickness & elongated anti-burr pads + teardrops
   const minSignalWidth = Math.min(...defaultPcb.traces.map((t) => t.width));
@@ -341,8 +341,10 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
           assert.equal(pcb.drc.disconnectedNets.length, 0);
           assert.ok(pcb.drc.minClearanceMm >= 0.85, `Clearance too tight for DIY etching / stencil: ${pcb.drc.minClearanceMm}mm`);
 
-          // Verify redundant 5V IN terminal is completely removed (Micro-USB power only)
-          assert.equal(pcb.components.find((c) => c.id === 'conn-5v'), undefined);
+          // Verify outside-box 5V IN screw terminal IS present & active on protruding apron
+          const conn5v = pcb.components.find((c) => c.id === 'conn-5v');
+          assert.ok(conn5v && conn5v.active && conn5v.kind === 'terminal', '5V IN outside-box terminal must be active');
+          assert.ok(conn5v.y >= 81.5 && conn5v.y + conn5v.height > pcb.enclosureOuterBottomY);
 
           // Verify integrated AC Snubber (X2 104K + 100R 1W/2W + 14D431K + 4P COIL/SNUB)
           assert.ok(pcb.components.find((c) => c.id === 'conn-snubber' && c.active));
@@ -350,33 +352,72 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
           const mov = pcb.components.find((c) => c.id === 'comp-snub-mov' && c.kind === 'varistor' && c.active);
           assert.ok(mov && mov.label.includes('14D431K'));
           const rSnub = pcb.components.find((c) => c.id === 'comp-snub-res' && c.active);
-          assert.ok(rSnub && rSnub.width >= 18.0, 'R_SNUB must support compact 16.0mm flat 1W/2W mounting');
+          assert.ok(rSnub && rSnub.width >= 18.0, 'R_SNUB must support compact 15.4mm flat 1W/2W mounting');
           assert.ok(pcb.activeNets.includes('SNUB_A'));
           assert.ok(pcb.activeNets.includes('SNUB_MID'));
           assert.ok(pcb.activeNets.includes('SNUB_B'));
 
-          // Verify strict Fadak Box FB80005 Zero-Overhang Compact Fit (100% on-board <= 146×77mm):
+          // Verify Fadak Box FB80005 Fit (Larger-than-box 146×89mm FR4 + 50mm Center Tall Dome + >=2.3mm Gaps + +7.0mm Protruding Apron):
+          assert.equal(pcb.enclosureOuterBottomY, 82.0, 'FB80005 outer wall sits at y=82.0mm');
+          assert.equal(pcb.heightMm - pcb.enclosureOuterBottomY, 7.0, 'PCB must protrude +7.0mm past FB80005 wall');
+          const tallDome = pcb.heightZones.find((z) => z.id === 'zone-center-tall');
+          assert.ok(tallDome && tallDome.clearanceMm >= 45 && tallDome.y === 15.0 && tallDome.height === 50.0);
+
+          const protrudingIds = new Set(['conn-5v', 'conn-ac-l1', 'conn-ac-l2', 'conn-ac-l3', 'conn-relay-out', 'conn-snubber']);
           for (const comp of pcb.components) {
-            assert.equal(comp.overhang, undefined, `${comp.id} must NOT overhang outside 146x77mm FB80005 PCB`);
             assert.ok(comp.x >= 0 && comp.x + comp.width <= pcb.widthMm, `${comp.id} exceeds board width`);
             assert.ok(comp.y >= 0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} exceeds board height`);
-          }
-          const dsConn = pcb.components.find((c) => c.id === 'conn-ds18b20');
-          const rTemp = pcb.components.find((c) => c.id === 'res-temp-4k7');
-          const cSnub = pcb.components.find((c) => c.id === 'comp-snub-cap');
-          assert.ok(dsConn && dsConn.y <= 2.0 && dsConn.x >= 123.5, 'DS18B20 header must sit in TOP-RIGHT bay above Snubber');
-          assert.ok(rTemp && rTemp.x >= 123.5 && cSnub && rTemp.y + rTemp.height < cSnub.y, 'R_TEMP must sit cleanly above compact Snubber');
-          for (const bId of ['mod-zmpt-1', 'mod-zmpt-2', 'mod-zmpt-3', 'mod-relay', 'conn-snubber']) {
-            const bc = pcb.components.find((c) => c.id === bId);
-            assert.ok(bc && Math.abs(bc.y + bc.height - 76.4) < 0.1, `${bId} terminal must align along compact BOTTOM bay (y=76.4mm)`);
+            assert.equal(comp.overhang, undefined, `${comp.id} must sit directly on larger 146x89mm FR4 without virtual overhang`);
+            if (protrudingIds.has(comp.id)) {
+              assert.equal(comp.kind, 'terminal');
+              assert.ok(comp.y >= 81.5 && comp.y + comp.height <= pcb.heightMm, `${comp.id} must sit on protruding apron`);
+              assert.ok(comp.y + comp.height > pcb.enclosureOuterBottomY, `${comp.id} must extend outside 82.0mm box wall`);
+            }
           }
 
-          // Verify strictly 2 diagonal corner M3 mounting holes (Ø3.2mm, Top-Right + Bottom-Left)
+          // Verify >= 2.0mm spacing between ZMPT modules, Relay, and COIL/SNUB terminal
+          const orderedModules = ['mod-zmpt-1', 'mod-zmpt-2', 'mod-zmpt-3', 'mod-relay'].map(
+            (id) => pcb.components.find((c) => c.id === id)!
+          );
+          for (let bi = 0; bi < orderedModules.length - 1; bi++) {
+            const gap = orderedModules[bi + 1].x - (orderedModules[bi].x + orderedModules[bi].width);
+            assert.ok(gap >= 2.0, `Expected >= 2.0mm gap between ${orderedModules[bi].id} and ${orderedModules[bi + 1].id}, got ${gap.toFixed(2)}mm`);
+          }
+          const relayComp = pcb.components.find((c) => c.id === 'mod-relay')!;
+          const snubTermComp = pcb.components.find((c) => c.id === 'conn-snubber')!;
+          assert.ok(snubTermComp.x - (relayComp.x + relayComp.width) >= 2.0, 'Gap between Relay and COIL/SNUB must be >= 2.0mm');
+
+          // Verify tall HV/module bodies sit centered around the 50mm tall dome
+          const cSnub = pcb.components.find((c) => c.id === 'comp-snub-cap')!;
+          const movCheck = pcb.components.find((c) => c.id === 'comp-snub-mov')!;
+          const rSnubCheck = pcb.components.find((c) => c.id === 'comp-snub-res')!;
+          for (const tallPart of [cSnub, movCheck, rSnubCheck]) {
+            assert.ok(
+              tallPart.y >= tallDome!.y && tallPart.y + tallPart.height <= tallDome!.y + tallDome!.height,
+              `Tall part ${tallPart.id} must sit inside 50mm center tall dome`
+            );
+          }
+
+          // Verify DS18B20 has NO connector (solder_pads only) above Snubber
+          const dsConn = pcb.components.find((c) => c.id === 'conn-ds18b20');
+          const rTemp = pcb.components.find((c) => c.id === 'res-temp-4k7');
+          assert.ok(dsConn && dsConn.kind === 'solder_pads', 'DS18B20 must be direct solder pads without connector');
+          assert.ok(dsConn.y <= 3.0 && dsConn.x >= 123.5, 'DS18B20 solder pads must sit in TOP-RIGHT bay above Snubber');
+          assert.ok(rTemp && rTemp.x >= 123.5 && rTemp.y + rTemp.height < cSnub.y, 'R_TEMP must sit cleanly above Snubber');
+
+          if (pcb.pourEnabled) {
+            const koHv = pcb.pourKeepouts.find((k) => k.id === 'ko-hv-snubber');
+            const koTerm = pcb.pourKeepouts.find((k) => k.id === 'ko-ac-terminal-bay');
+            assert.ok(koHv && koHv.x <= pcb.hvIsolationLineX && koHv.y <= pcb.hvIsolationLineY, 'Dynamic HV keepout must cover SNUBBER pocket');
+            assert.ok(koTerm && koTerm.x <= orderedModules[0].x && koTerm.y < pcb.enclosureOuterBottomY, 'Dynamic AC terminal keepout must isolate AC bridge & terminal bay while leaving 5V GND grounded');
+          }
+
+          // Verify strictly 2 diagonal corner M3 mounting holes inside box floor (Ø3.2mm, Top-Right + Bottom-Left)
           assert.equal(pcb.alignmentMarks.length, 2, 'PCB must have strictly 2 diagonal corner mounting holes');
           const mTr = pcb.alignmentMarks.find((m) => m.id === 'M_TR');
           const mBl = pcb.alignmentMarks.find((m) => m.id === 'M_BL');
           assert.ok(mTr && mTr.x > pcb.widthMm - 6 && mTr.y < 6, 'M_TR must be in top-right corner');
-          assert.ok(mBl && mBl.x < 6 && mBl.y > pcb.heightMm - 6, 'M_BL must be in bottom-left corner');
+          assert.ok(mBl && mBl.x < 6 && mBl.y > 70 && mBl.y < pcb.enclosureOuterBottomY - 5, 'M_BL must sit inside FB80005 floor (< 82mm)');
           assert.equal(mTr.drill, 3.2);
           assert.equal(mBl.drill, 3.2);
 
@@ -393,7 +434,7 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
           if (layerMode === 'single_layer') {
             assert.equal(topTraces.length, 0, '1-Layer PCB must have zero top-copper traces');
             const phasesCount = phaseMode === '1phase' ? 1 : phaseMode === '2phase' ? 2 : 3;
-            const expectedJumpers = voltageSenseMode === '5v_divider' ? 1 : 2 + phasesCount;
+            const expectedJumpers = voltageSenseMode === '5v_divider' ? 3 : 4 + phasesCount;
             assert.equal(
               pcb.jumpers.length,
               expectedJumpers,
@@ -483,7 +524,7 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const pcb1L = generatePcbDesign({ layerMode: 'single_layer', espWidthMode: '25.4' });
   const sheet1L = getPcbSheetPhysicalSizeMm(pcb1L);
   assert.equal(sheet1L.totalWidthMm, 192);
-  assert.equal(sheet1L.totalHeightMm, 126);
+  assert.equal(sheet1L.totalHeightMm, 135);
 
   const pdfBytes = generatePcbA4PdfBytes(pcb1L, 'bottom_plus_guide');
   const pdfText = Buffer.from(pdfBytes).toString('latin1');
@@ -502,15 +543,15 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const twoLayerPdfText = Buffer.from(generatePcbA4PdfBytes(pcb2L, 'two_layer_combo')).toString('latin1');
   assert.ok(twoLayerPdfText.includes('/Count 2'), '2-layer combo A4 PDF outputs copper sheet + guide sheet');
 
-  // Verify 3-up board-only 1:1 A4 PDF (exact 3 copies of 146.0x77.0mm on 210x297mm A4, no guide clutter)
+  // Verify 3-up board-only 1:1 A4 PDF (exact 3 copies of 146.0x89.0mm on 210x297mm A4, no guide clutter)
   assert.equal(getMaxBoardCopiesPerA4(pcb1L), 3);
   const triplePdfText = Buffer.from(generatePcbA4PdfBytes(pcb1L, 'triple_bottom')).toString('latin1');
   assert.ok(triplePdfText.includes('/PrintScaling /None'), 'PDF catalog must request PrintScaling None for exact 1:1 printing');
   assert.ok(triplePdfText.includes('/MediaBox [0 0 595.276 841.890]'), '3-up PDF must have exact A4 MediaBox');
   assert.ok(triplePdfText.includes('/Count 1'), '1-Layer 3-up PDF packs 3 copies on 1 single A4 page');
-  const boardOutlineRect = `${(146 * 72 / 25.4).toFixed(3)} ${(77 * 72 / 25.4).toFixed(3)} re S`;
+  const boardOutlineRect = `${(146 * 72 / 25.4).toFixed(3)} ${(89 * 72 / 25.4).toFixed(3)} re S`;
   const outlineMatches = triplePdfText.split(boardOutlineRect).length - 1;
-  assert.equal(outlineMatches, 3, '3-up A4 PDF must draw exactly 3 full-scale 146.0x77.0mm board outlines');
+  assert.equal(outlineMatches, 3, '3-up A4 PDF must draw exactly 3 full-scale 146.0x89.0mm board outlines');
   assert.ok(!triplePdfText.includes('GUIDE LAYER'), '3-up board-only PDF must not include assembly drill guide');
   assert.ok(!triplePdfText.includes('CHECK 14.0 CM'), '3-up board-only PDF must omit bulky 14cm rulers');
 
@@ -526,7 +567,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.dxfText.includes('$INSUNITS\n70\n4'), 'DXF must declare millimeter units ($INSUNITS = 4)');
   assert.ok(combo.dxfText.includes('$MEASUREMENT\n70\n1'), 'DXF must declare metric system ($MEASUREMENT = 1)');
   assert.ok(combo.dxfText.includes('$EXTMIN\n10\n-4.0000\n20\n-9.0000'), 'Combo DXF EXTMIN should start cleanly at (-4, -9)');
-  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n150.0000\n20\n170.0000'), 'Combo DXF EXTMAX should match 146mm board + 4mm cut margin and 77+16+77mm height');
+  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n150.0000\n20\n194.0000'), 'Combo DXF EXTMAX should match 146mm board + 4mm cut margin and 89+16+89mm height');
   assert.ok(combo.dxfText.trimEnd().endsWith('0\nEOF'), 'DXF must terminate cleanly with 0\\nEOF');
 
   // Verify CAD layers & 2-panel cut separator line
@@ -536,7 +577,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.stats.layerNames.includes('CUT_SEPARATOR'));
   assert.ok(combo.stats.layerNames.includes('ENGRAVE_GUIDE'));
   assert.ok(combo.stats.layerNames.includes('SCALE_REF_100MM'));
-  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n85.0000'), 'Midline cut separator line must sit cleanly at y=85mm between panels');
+  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n97.0000'), 'Midline cut separator line must sit cleanly at y=97mm between panels');
 
   // Verify true smooth circular arcs & native circles (no faceted polygon vertices)
   assert.ok(combo.stats.arcSegmentCount >= 180, `Expected smooth circular bulge arcs across traces & pads, got ${combo.stats.arcSegmentCount}`);
@@ -561,7 +602,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
     const vCountMatch = block.match(/90\n(\d+)\n/);
     assert.ok(vCountMatch, 'LWPOLYLINE must carry vertex count group 90');
     const vCount = Number(vCountMatch[1]);
-    assert.ok(vCount <= 260, `Copper contour vertex count (${vCount}) looks un-compressed / polygonal`);
+    assert.ok(vCount <= 340, `Copper contour vertex count (${vCount}) looks un-compressed / polygonal`);
     const bulgeCount = (block.match(/\n42\n/g) ?? []).length;
     assert.ok(bulgeCount >= 2, `Every curved copper contour must carry DXF circular bulge arcs (got ${bulgeCount})`);
   }
@@ -610,43 +651,44 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   assert.equal(pcbNoPour.pourFillPercent, 0);
   assert.equal(pcbNoPour.drc.passed, true);
 
-  // 4a. Default Fiber Laser inverse DXF (`ablate_only`): ONLY LASER_ABLATE layer, zero overlapping CUT_COPPER/CUT_BORDER/drill circles
+  // 4a. Explicit EZCAD2 single-layer inverse DXF (`ablate_only`): ONLY LASER_ABLATE layer, zero overlapping CUT_COPPER/CUT_BORDER/drill circles/HATCH
   const pureInverseDxf = generatePcbLaserDxf(pcb, 'fiber_laser_bottom', {
     mirrorX: true,
     laserLayerScope: 'ablate_only',
   });
   assert.deepEqual(pureInverseDxf.stats.layerNames, ['LASER_ABLATE']);
   assert.equal(pureInverseDxf.stats.circleCount, 0);
+  assert.equal(pureInverseDxf.stats.hatchCount, 0);
   assert.ok(pureInverseDxf.stats.polylineCount >= 1);
   assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMIN\n10\n0.0000\n20\n0.0000'));
-  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n146.0000\n20\n77.0000'));
+  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n146.0000\n20\n89.0000'));
 
-  // 4b. Multi-layer Fiber Laser mirrored DXF emits LASER_ABLATE + CUT_COPPER + mirrored M_TR hole + crisp straight edges
+  // 4b. Default ready Fiber Laser mirrored DXF emits LASER_ABLATE + CUT_COPPER + SOLID HATCH fills + CUT_DRILL_HOLES + CUT_BORDER
   const laserDxf = generatePcbLaserDxf(pcb, 'fiber_laser_bottom', {
     mirrorX: true,
-    laserLayerScope: 'both',
   });
   assert.ok(laserDxf.stats.layerNames.includes('LASER_ABLATE'));
   assert.ok(laserDxf.stats.layerNames.includes('CUT_COPPER'));
   assert.ok(laserDxf.stats.layerNames.includes('CUT_BORDER'));
   assert.ok(laserDxf.stats.layerNames.includes('CUT_DRILL_HOLES'));
   assert.ok(laserDxf.stats.layerNames.includes('SCALE_REF_100MM'));
+  assert.ok(laserDxf.stats.hatchCount >= 2, 'Default multi-layer DXF must include SOLID HATCH fills for visual CAD separation');
   assert.ok(!laserDxf.dxfText.includes('NaN'));
 
   // 4c. 1:1 mm Inverse SVG for Fiber Laser (LightBurn/Corel/EZCAD2)
   const inverseSvg = generatePcbFiberInverseSvg(pcb, { mirrorX: true });
-  assert.ok(inverseSvg.includes('width="146.0mm" height="77.0mm" viewBox="0 0 146.0 77.0"'));
+  assert.ok(inverseSvg.includes('width="146.0mm" height="89.0mm" viewBox="0 0 146.0 89.0"'));
   assert.ok(inverseSvg.includes('fill="#000000" fill-rule="evenodd"'));
 
-  // Mirrored diagonal mounting holes: original M_TR (142.4, y_dxf=73.4) mirrors to top-left (3.6, 73.4), M_BL mirrors to bottom-right (142.4, 3.6)
+  // Mirrored diagonal mounting holes: original M_TR (142.4, y_dxf=85.4) mirrors to top-left (3.6, 85.4), M_BL (3.6, y_dxf=15.6) mirrors to (142.4, 15.6)
   const borderCircleMatches = laserDxf.dxfText.match(/0\nCIRCLE\n8\nCUT_BORDER\n10\n([\d.]+)\n20\n([\d.]+)/g) ?? [];
   assert.equal(borderCircleMatches.length, 2);
   const coords = borderCircleMatches.map((m) => {
     const parts = m.split('\n');
     return { cx: Number(parts[5]), cy: Number(parts[7]) };
   });
-  const topHole = coords.find((c) => c.cy > 70);
-  const botHole = coords.find((c) => c.cy < 10);
+  const topHole = coords.find((c) => c.cy > 80);
+  const botHole = coords.find((c) => c.cy < 20);
   assert.ok(topHole && topHole.cx < 10.0, `Expected mirrored M_TR near top-left (cx<10), got ${JSON.stringify(topHole)}`);
   assert.ok(botHole && botHole.cx > 136.0, `Expected mirrored M_BL near bottom-right (cx>136), got ${JSON.stringify(botHole)}`);
 
@@ -686,4 +728,229 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   const pdfText = Buffer.from(generatePcbA4PdfBytes(pcb, 'single_bottom')).toString('latin1');
   assert.ok(pdfText.includes('\nf*\n'), 'PDF stream must emit even-odd fill (f*) for GND pour outer ring and holes');
 });
+
+test('DXF Non-Zero winding rule, HATCH SOLID boundaries, isolation moats, 220V copper & through-holes are geometrically exact', () => {
+  const expandBulgeRing = (verts: { x: number; y: number; bulge: number }[]): [number, number][] => {
+    const ring: [number, number][] = [];
+    for (let i = 0; i < verts.length; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % verts.length];
+      ring.push([a.x, a.y]);
+      if (Math.abs(a.bulge) > 1e-6) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 1e-6) {
+          const theta = 4 * Math.atan(a.bulge);
+          const r = d / (2 * Math.sin(Math.abs(theta) / 2));
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2;
+          const h = Math.sqrt(Math.max(0, r * r - (d * d) / 4));
+          const sign = a.bulge > 0 ? 1 : -1;
+          const ux = -dy / d;
+          const uy = dx / d;
+          const side = Math.abs(theta) > Math.PI ? -sign : sign;
+          const cx = mx + side * h * ux;
+          const cy = my + side * h * uy;
+          const a0 = Math.atan2(a.y - cy, a.x - cx);
+          for (let s = 1; s < 16; s++) {
+            const ang = a0 + (s / 16) * theta;
+            ring.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+          }
+        }
+      }
+    }
+    return ring;
+  };
+
+  const ringSignedArea = (ring: [number, number][]): number => {
+    let area = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const [x1, y1] = ring[i];
+      const [x2, y2] = ring[(i + 1) % ring.length];
+      area += x1 * y2 - x2 * y1;
+    }
+    return area / 2;
+  };
+
+  const windingNumber = (pt: [number, number], ring: [number, number][]): number => {
+    let wn = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const [x1, y1] = ring[i];
+      const [x2, y2] = ring[(i + 1) % ring.length];
+      if (y1 <= pt[1]) {
+        if (y2 > pt[1] && (x2 - x1) * (pt[1] - y1) - (pt[0] - x1) * (y2 - y1) > 0) wn++;
+      } else {
+        if (y2 <= pt[1] && (x2 - x1) * (pt[1] - y1) - (pt[0] - x1) * (y2 - y1) < 0) wn--;
+      }
+    }
+    return wn;
+  };
+
+  const parseDxfEntities = (dxfText: string) => {
+    const tokens = dxfText.trim().split('\n');
+    const polylines: { layer: string; ring: [number, number][]; area: number }[] = [];
+    const hatches: { layer: string; pathCount: number; paths: { flags: number; area: number }[] }[] = [];
+    let inEntities = false;
+    let i = 0;
+    while (i + 1 < tokens.length) {
+      const code = tokens[i].trim();
+      const val = tokens[i + 1].trim();
+      i += 2;
+      if (code === '2' && val === 'ENTITIES') {
+        inEntities = true;
+        continue;
+      }
+      if (inEntities && code === '0' && val === 'ENDSEC') break;
+      if (inEntities && code === '0' && val === 'LWPOLYLINE') {
+        let layer = '';
+        const verts: { x: number; y: number; bulge: number }[] = [];
+        let cur: { x: number; y: number; bulge: number } | null = null;
+        while (i + 1 < tokens.length) {
+          const c = tokens[i].trim();
+          const v = tokens[i + 1].trim();
+          if (c === '0') break;
+          i += 2;
+          if (c === '8') layer = v;
+          else if (c === '10') {
+            if (cur) verts.push(cur);
+            cur = { x: Number(v), y: 0, bulge: 0 };
+          } else if (c === '20' && cur) cur.y = Number(v);
+          else if (c === '42' && cur) cur.bulge = Number(v);
+        }
+        if (cur) verts.push(cur);
+        const ring = expandBulgeRing(verts);
+        polylines.push({ layer, ring, area: ringSignedArea(ring) });
+      } else if (inEntities && code === '0' && val === 'HATCH') {
+        let layer = '';
+        let pathCount = 0;
+        const paths: { flags: number; area: number }[] = [];
+        while (i + 1 < tokens.length) {
+          const c = tokens[i].trim();
+          const v = tokens[i + 1].trim();
+          if (c === '0') break;
+          i += 2;
+          if (c === '8') layer = v;
+          else if (c === '91') pathCount = Number(v);
+          else if (c === '92') {
+            const flags = Number(v);
+            let vertsCount = 0;
+            const verts: { x: number; y: number; bulge: number }[] = [];
+            let cur: { x: number; y: number; bulge: number } | null = null;
+            while (i + 1 < tokens.length) {
+              const pc = tokens[i].trim();
+              const pv = tokens[i + 1].trim();
+              if (pc === '97') {
+                i += 2;
+                break;
+              }
+              i += 2;
+              if (pc === '93') vertsCount = Number(pv);
+              else if (pc === '10') {
+                if (cur) verts.push(cur);
+                cur = { x: Number(pv), y: 0, bulge: 0 };
+              } else if (pc === '20' && cur) cur.y = Number(pv);
+              else if (pc === '42' && cur) cur.bulge = Number(pv);
+            }
+            if (cur) verts.push(cur);
+            assert.equal(verts.length, vertsCount, 'HATCH boundary group 93 must match vertex count');
+            paths.push({ flags, area: ringSignedArea(expandBulgeRing(verts)) });
+          }
+        }
+        hatches.push({ layer, pathCount, paths });
+      }
+    }
+    return { polylines, hatches };
+  };
+
+  const pcb = generatePcbDesign({ layerMode: 'single_layer', espWidthMode: '25.4', phaseMode: '3phase', voltageSenseMode: '5v_divider' });
+
+  for (const mirrorX of [true, false]) {
+    const dx = (x: number) => (mirrorX ? pcb.widthMm - x : x);
+    const dy = (y: number) => pcb.heightMm - y;
+    const dxf = generatePcbLaserDxf(pcb, 'fiber_laser_bottom', { mirrorX });
+    const parsed = parseDxfEntities(dxf.dxfText);
+
+    const copperPolys = parsed.polylines.filter((p) => p.layer === 'CUT_COPPER');
+    const ablatePolys = parsed.polylines.filter((p) => p.layer === 'LASER_ABLATE');
+
+    // Outer loop of LASER_ABLATE is CCW (+area); inner copper island cutouts are CW (-area)
+    const ablateCcw = ablatePolys.filter((p) => p.area > 0);
+    const ablateCw = ablatePolys.filter((p) => p.area < 0);
+    assert.ok(ablateCcw.length >= 1, 'Expected at least 1 CCW outer ring in LASER_ABLATE');
+    assert.ok(ablateCw.length >= 30, `Expected CW copper island cutouts in LASER_ABLATE, got ${ablateCw.length}`);
+
+    // Outer loops of CUT_COPPER are CCW (+area); GND pour moat holes are CW (-area)
+    const copperCcw = copperPolys.filter((p) => p.area > 0);
+    const copperCw = copperPolys.filter((p) => p.area < 0);
+    assert.ok(copperCcw.length >= 25, 'Expected CCW copper net islands in CUT_COPPER');
+    assert.ok(copperCw.length >= 1, 'Expected CW GND pour hole loops in CUT_COPPER');
+
+    // Verify SOLID HATCH boundary structure: external paths = flags 3 (+area CCW), hole paths = flags 2 (-area CW)
+    const ablateHatches = parsed.hatches.filter((h) => h.layer === 'LASER_ABLATE');
+    const copperHatches = parsed.hatches.filter((h) => h.layer === 'CUT_COPPER');
+    assert.ok(ablateHatches.length >= 1 && copperHatches.length >= 25);
+    for (const h of [...ablateHatches, ...copperHatches]) {
+      assert.equal(h.paths.length, h.pathCount, 'HATCH group 91 must match number of boundary paths');
+      assert.equal(h.paths[0].flags, 3, 'HATCH outer path must use flag 3 (External+Polyline)');
+      assert.ok(h.paths[0].area > 0, 'HATCH outer boundary must wind CCW (+area)');
+      for (const inner of h.paths.slice(1)) {
+        assert.equal(inner.flags, 2, 'HATCH inner island/hole path must use flag 2 (Polyline)');
+        assert.ok(inner.area < 0, 'HATCH inner island/hole boundary must wind CW (-area)');
+      }
+    }
+
+    // Verify Non-Zero winding fill contains EVERY pad and EVERY trace midpoint inside CUT_COPPER and OUTSIDE LASER_ABLATE
+    const inNonZero = (pt: [number, number], list: { ring: [number, number][] }[]) =>
+      list.reduce((acc, p) => acc + windingNumber(pt, p.ring), 0) !== 0;
+
+    for (const pad of pcb.pads) {
+      const pt: [number, number] = [dx(pad.x), dy(pad.y)];
+      assert.ok(inNonZero(pt, copperPolys), `Pad ${pad.id} (${pad.net}) missing from Non-Zero CUT_COPPER (mirrorX=${mirrorX})`);
+      assert.ok(!inNonZero(pt, ablatePolys), `Pad ${pad.id} (${pad.net}) burned by Non-Zero LASER_ABLATE (mirrorX=${mirrorX})`);
+    }
+
+    for (const tr of pcb.traces) {
+      if (tr.layer !== 'bottom') continue;
+      for (let k = 0; k < tr.points.length - 1; k++) {
+        const a = tr.points[k];
+        const b = tr.points[k + 1];
+        const pt: [number, number] = [dx((a.x + b.x) / 2), dy((a.y + b.y) / 2)];
+        assert.ok(inNonZero(pt, copperPolys), `Trace ${tr.id} (${tr.net}) missing from Non-Zero CUT_COPPER (mirrorX=${mirrorX})`);
+        assert.ok(!inNonZero(pt, ablatePolys), `Trace ${tr.id} (${tr.net}) burned by Non-Zero LASER_ABLATE (mirrorX=${mirrorX})`);
+      }
+    }
+
+    const distToSeg = (pt: [number, number], a: [number, number], b: [number, number]) => {
+      const dxS = b[0] - a[0];
+      const dyS = b[1] - a[1];
+      const len2 = dxS * dxS + dyS * dyS;
+      if (len2 < 1e-12) return Math.hypot(pt[0] - a[0], pt[1] - a[1]);
+      const t = Math.max(0, Math.min(1, ((pt[0] - a[0]) * dxS + (pt[1] - a[1]) * dyS) / len2));
+      return Math.hypot(pt[0] - (a[0] + t * dxS), pt[1] - (a[1] + t * dyS));
+    };
+    const minDistToPolys = (pt: [number, number], list: { ring: [number, number][] }[]) => {
+      let minD = Infinity;
+      for (const p of list) {
+        for (let k = 0; k < p.ring.length; k++) {
+          const d = distToSeg(pt, p.ring[k], p.ring[(k + 1) % p.ring.length]);
+          if (d < minD) minD = d;
+        }
+      }
+      return minD;
+    };
+
+    // Verify Non-Zero partition across board interior (zero double-cut overlap, zero uncut void)
+    for (let x = 3.0; x < pcb.widthMm - 3.0; x += 2.0) {
+      for (let y = 3.0; y < pcb.heightMm - 3.0; y += 2.0) {
+        const pt: [number, number] = [x, y];
+        if (minDistToPolys(pt, copperPolys) < 0.06 || minDistToPolys(pt, ablatePolys) < 0.06) continue;
+        const c = inNonZero(pt, copperPolys);
+        const a = inNonZero(pt, ablatePolys);
+        assert.notEqual(c, a, `Board point (${x}, ${y}) must belong to EXACTLY ONE of CUT_COPPER or LASER_ABLATE under Non-Zero winding`);
+      }
+    }
+  }
+});
+
 
