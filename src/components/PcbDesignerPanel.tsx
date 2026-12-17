@@ -5,6 +5,8 @@ import {
   EspWidthMode,
   generatePcbDesign,
   getPcbSheetPhysicalSizeMm,
+  getPrintableAlignmentDrillMm,
+  getPrintablePilotDrillMm,
   type PcbCopperPour,
   PcbLayerMode,
   renderTonerTransferPngDataUrl,
@@ -228,7 +230,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               )}
             </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-6">
-              نسخه مهندسی مخصوص <strong>لیزر فایبر مستقیم (<span className="font-mono" dir="ltr">LASER_ABLATE</span>)</strong> و باکس پله‌دار ریل‌دار <strong>فدک <span className="font-mono" dir="ltr">FB80005</span> (برد بزرگ‌تر از باکس {pcb.widthMm}×{pcb.heightMm}mm)</strong>: تمام قطعات بلند داخل <strong>محفظه مرتفع مرکزی ۵ سانت (~۵۰mm)</strong>، فاصله ماژول‌ها <strong>≥۲.۳mm</strong>، تمام ورودی/خروجی‌ها (<span className="font-mono" dir="ltr">5V IN</span> + <span className="font-mono" dir="ltr">L1..L3/N</span> + <span className="font-mono" dir="ltr">RELAY NO/COM/NC</span> + <span className="font-mono" dir="ltr">COIL/SNUB</span>) روی لبه بیرون‌زده از جداره باکس (<strong>+۷.۰mm بیرون از دیواره ۸۲mm</strong>)، سنسور دما با <strong>پد لحیم مستقیم بدون کانکتور</strong> و لاین عایق <strong>{pcb.pourClearanceMm.toFixed(2)}mm</strong> با ایزولاسیون کامل ۲۲۰V.
+              <strong>برد یونیورسال تک‌مدل (قابل استفاده برای تک‌فاز تا سه‌فاز بدون نیاز به چاپ نقشه جدا!):</strong> ابعاد دقیق <strong className="font-mono" dir="ltr">{pcb.widthMm}×{pcb.heightMm}mm</strong> داخل باکس <strong>فدک <span className="font-mono" dir="ltr">FB80005</span></strong>؛ هر ۳ جایگاه <span dir="ltr">ZMPT</span> همیشه روی برد چاپ می‌شوند (در پروژه <strong>تک‌فاز</strong> فقط ماژول <span dir="ltr">ZMPT #1</span> و مقاومت‌های آن را لحیم کنید). ترمینال‌های سبز ماژول‌ها حذف و مستقیم پین‌هدری روی برد نصب می‌شوند و فقط <strong>۳ ترمینال ساده بیرون از باکس</strong> (<span className="font-mono" dir="ltr">1. 5V IN</span> · <span className="font-mono" dir="ltr">2. AC IN [L1*,N*,L2,L3]</span> · <span className="font-mono" dir="ltr">3. CONTACTOR [A1,A2]</span>) دارید؛ کل تغذیه رله از <span dir="ltr">L1*</span> و باکس اسنابر داخلی به <span dir="ltr">A1/A2</span> داخل مس برد سیم‌کشی شده است + <strong>حفره وسط سوراخ‌ها بزرگ‌تر برای مته‌کاری آسان</strong>.
             </p>
           </div>
 
@@ -455,7 +457,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
             <div className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-sky-700" />
-              <span>تعداد فاز (تطبیق ماژول‌های ZMPT)</span>
+              <span>حالت بهره‌برداری (برد یونیورسال ۳فاز)</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               {(['3phase', '2phase', '1phase'] as const).map((pm) => (
@@ -474,8 +476,8 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 </button>
               ))}
             </div>
-            <p className="text-[11px] text-slate-500 leading-5">
-              تغذیه ۵V برد هم از پورت <strong>Micro-USB</strong> و هم از <strong>ترمینال پیچ‌خور <span dir="ltr">5V IN</span> بیرون از باکس</strong> قابل اتصال است.
+            <p className="text-[11px] text-slate-600 leading-5">
+              مدار مس برد همیشه یکسان و آماده ۳فاز است؛ در حالت <strong>تک‌فاز</strong> فقط ماژول <span dir="ltr">ZMPT #1</span> نصب و سیم <span dir="ltr">L1*/N*</span> بسته می‌شود.
             </p>
           </div>
 
@@ -1093,7 +1095,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                         ? '#38bdf8'
                         : trace.net === '3V3'
                         ? '#f97316'
-                        : trace.net.startsWith('SNUB_')
+                        : trace.net.startsWith('AC_') || trace.net.startsWith('SNUB_')
                         ? '#fb7185'
                         : '#34d399';
                       return (
@@ -1187,7 +1189,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                   ? '#38bdf8'
                   : pad.net === '3V3'
                   ? '#fb923c'
-                  : pad.net.startsWith('SNUB_')
+                  : pad.net.startsWith('AC_') || pad.net.startsWith('SNUB_')
                   ? '#fb7185'
                   : pad.net === 'NC'
                   ? '#64748b'
@@ -1218,7 +1220,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                     <circle
                       cx={pad.x}
                       cy={pad.y}
-                      r={isTonerBw ? Math.min(pad.drill, 0.58) / 2 : pad.drill / 2}
+                      r={isTonerBw ? getPrintablePilotDrillMm(pad) / 2 : pad.drill / 2}
                       fill={isTonerBw ? '#ffffff' : isFiberLaser ? '#1c1917' : '#090d0b'}
                     />
                   </g>
@@ -1246,6 +1248,8 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 }
                 const isSnubPart = comp.id.includes('snub');
                 const isHvTerm =
+                  comp.id === 'conn-ac-in' ||
+                  comp.id === 'conn-contactor-out' ||
                   comp.id === 'conn-snubber' ||
                   comp.id.startsWith('conn-ac-') ||
                   comp.id === 'conn-relay-out';
@@ -1498,8 +1502,8 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                   lblY = j.y1 - 1.6;
                   lblAnchor = 'end';
                 } else if (j.id === 'J_REL') {
-                  lblX = midX;
-                  lblY = midY - 1.5;
+                  lblX = midX + 2.5;
+                  lblY = midY - 1.2;
                   lblAnchor = 'middle';
                 } else if (isVerticalJmp) {
                   lblX = j.x1 + 1.4;
@@ -1556,7 +1560,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 <circle
                   cx={m.x}
                   cy={m.y}
-                  r={m.drill / 2}
+                  r={(isTonerBw ? getPrintableAlignmentDrillMm(m) : m.drill) / 2}
                   fill={isTonerBw ? '#ffffff' : isDrillGuide ? '#0f172a' : '#090d0b'}
                 />
               </g>
@@ -1576,7 +1580,7 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
               >
                 {isFiberLaser
                   ? `FIBER LASER VIEW (${laserMirrorX ? 'MIRRORED COPPER-UP' : 'TOP-DOWN'}) · LAYER: LASER_ABLATE = DARK CARVED ZONES · GOLD = COPPER`
-                  : `FB80005 CENTER 5CM DOME (y=15..65mm)  |  >=2.3mm MODULE GAPS  |  +7.0mm PROTRUDING BOARD (ALL SCREW TERMINALS OUTSIDE 82mm WALL)`}
+                  : `UNIVERSAL 3P-READY BOARD · PIN-HEADER ZMPT/RELAY · +${(pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)}mm OUTSIDE APRON · 3 SIMPLE TERMINALS (5V IN · AC IN · CONTACTOR)`}
               </text>
             )}
           </svg>
@@ -1666,9 +1670,9 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
                 </p>
               </div>
               <div className="bg-white border border-emerald-200 rounded-lg p-3.5 space-y-1">
-                <div className="font-bold text-slate-900">۲. جانمایی محفظه ۵ سانت فدک FB80005 + ترمینال بیرون از باکس</div>
+                <div className="font-bold text-slate-900">۲. برد یونیورسال تک‌مدل + فقط ۳ ترمینال ساده</div>
                 <p>
-                  کل ماژول‌های بلند (<span dir="ltr">ESP32</span>، خازن‌ها، <span dir="ltr">ZMPT</span>، رله و اسنابر) داخل محفظه مرتفع مرکزی ۵ سانت (<span dir="ltr">~50mm</span>) با فاصله ۲.۳ تا ۲.۶mm از هم قرار گرفته‌اند و هر ۶ ترمینال پیچ‌خور (<span dir="ltr">5V IN</span> + ۳فاز + رله + اسنابر) روی لبه <strong>+۷.۰mm بیرون‌زده</strong> از دیواره ۸۲mm باکس نشسته‌اند + <strong>۲ سوراخ قطری <span dir="ltr">M3 (Ø3.2mm)</span></strong>.
+                  کل ماژول‌های بلند (<span dir="ltr">ESP32</span>، خازن‌ها، <span dir="ltr">3×ZMPT</span>، رله و اسنابر) داخل محفظه ۵ سانت و به‌صورت پین‌هدری مستقیم نصب می‌شوند و روی لبه <strong>+۸.۲mm بیرون‌زده</strong> فقط ۳ ترمینال ساده دارید: <span dir="ltr">5V IN</span> · <span dir="ltr">AC IN (L1*,N*,L2,L3)</span> · <span dir="ltr">CONTACTOR (A1,A2)</span> (برای تک‌فاز فقط <span dir="ltr">ZMPT #1</span> را نصب کنید).
                 </p>
               </div>
               <div className="bg-white border border-emerald-200 rounded-lg p-3.5 space-y-1">
@@ -1780,10 +1784,10 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
           </p>
           <ul className="list-disc pr-4 space-y-1.5 text-xs text-slate-700 leading-6">
             <li>
-              <strong>۲. اتصال دقیق بوبین کنتاکتور و اسنابر (موازی با بوبین):</strong> فاز اصلی (<span dir="ltr">L</span>) را به ترمینال <code className="font-mono" dir="ltr">COM</code> رله بزنید. سپس از <code className="font-mono" dir="ltr">NO</code> رله (درست کنار آن در ردیف پایین باکس) یک سیم کوتاه به پایه <code className="font-mono" dir="ltr">NO</code> ترمینال ۴پین پایین-راست بکشید و نول (<span dir="ltr">N</span>) را به پایه <code className="font-mono" dir="ltr">N</code> بزنید؛ دو پایه وسط (<code className="font-mono" dir="ltr">A1 / A2</code>) مستقیماً به بوبین کنتاکتور می‌روند و اسنابر روی همین خط موازی است.
+              <strong>۲. اتصال داخلی رله و اسنابر (بدون سیم‌کشی تکراری!):</strong> برق <span dir="ltr">L1*</span> داخل مس برد مستقیم هم به <span dir="ltr">ZMPT #1</span> و هم به پایه <code className="font-mono" dir="ltr">COM</code> رله می‌رسد و نول <span dir="ltr">N*</span> نیز داخلی به اسنابر و پایه <code className="font-mono" dir="ltr">A2</code> کنتاکتور وصل شده است. خروجی <code className="font-mono" dir="ltr">NO</code> رله نیز داخلی از اسنابر عبور کرده و مستقیم روی ترمینال <code className="font-mono" dir="ltr">3. CONTACTOR (A1 / A2)</code> قرار می‌گیرد؛ پس فقط کافیست ۲ سیم <span dir="ltr">A1/A2</span> بوبین کنتاکتور را ببندید!
             </li>
             <li>
-              <strong>۳. انطباق کامل با قطعات واقعی شما:</strong> خازن زرد <strong>X2 104K (100nF 275/310VAC)</strong> سری با مقاومت <strong>100Ω 1W/2W</strong> (گام جمع‌وجور <strong>15.4mm</strong> در سمت راست‌ترین بخش برد) + وریستور آبی <strong>14D431K</strong> (۲۷۵VAC) — با فیوز مینیاتوری ۲A/۶A سر خط تغذیه بوبین کاملاً ایمن است.
+              <strong>۳. اسنابر داخلی موازی بوبین:</strong> خازن زرد <strong>X2 104K (100nF 275/310VAC)</strong> سری با مقاومت <strong>100Ω 1W/2W</strong> + وریستور آبی <strong>14D431K</strong> (۲۷۵VAC) همگی روی برد و داخل مدار <span dir="ltr">A1/A2</span> لحیم می‌شوند تا جرقه قطع کنتاکتور باعث ریست ESP32 نشود.
             </li>
           </ul>
         </div>
@@ -1827,16 +1831,16 @@ export const PcbDesignerPanel: React.FC<PcbDesignerPanelProps> = ({
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
-              <div className="font-bold text-slate-900">گام ۳ — نصب ماژول‌ها در محفظه ۵ سانت + ترمینال‌های بیرون از باکس</div>
+              <div className="font-bold text-slate-900">گام ۳ — نصب پین‌هدری ماژول‌ها + ۳ ترمینال بیرون از باکس</div>
               <p>
-                ۲ ردیف هدر ۱۹ پین <strong>ESP32</strong> (عرض <span className="font-mono font-bold" dir="ltr">{pcb.espWidthMode}mm</span> در مرکز ۵ سانتی)، ۳ پد لحیم مستقیم سنسور دمای <strong>DS18B20 (بدون کانکتور)</strong> در بالا-راست، ۳ ماژول <strong>ZMPT101B</strong> + رله <strong>JQC3F</strong> با فاصله ≥۲.۳mm در بخش مرکزی و ترمینال‌های پیچ‌خور (<span dir="ltr">5V IN, L1..L3/N, RELAY OUT, COIL/SNUB</span>) روی لبه +۷.۰mm بیرون از باکس از <strong>زیر برد</strong> لحیم شوند.
+                ۲ ردیف هدر ۱۹ پین <strong>ESP32</strong> (<span className="font-mono font-bold" dir="ltr">{pcb.espWidthMode}mm</span>)، ۳ پد لحیم مستقیم <strong>DS18B20</strong>، پین‌هدرهای ورودی و ۲۲۰V زیر ماژول‌های <strong>ZMPT101B</strong> (در تک‌فاز فقط #1) و <strong>رله JQC3F</strong> (پس از باز کردن ترمینال‌های سبز روی خود ماژول‌ها) و فقط ۳ ترمینال پیچ‌خور (<span dir="ltr">5V IN · AC IN · CONTACTOR A1/A2</span>) روی لبه +۸.۲mm بیرون از باکس از <strong>زیر برد</strong> لحیم شوند.
               </p>
             </div>
 
             <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-3.5 space-y-1.5">
-              <div className="font-bold text-rose-950">گام ۴ — مونتاژ اسنابر ۲۲۰V + پل کوتاه خروجی ماژول‌ها</div>
+              <div className="font-bold text-rose-950">گام ۴ — مونتاژ اسنابر ۲۲۰V (اتصال ۱۰۰٪ داخلی)</div>
               <p>
-                وریستور <code className="font-mono" dir="ltr">14D431K</code> و خازن <code className="font-mono" dir="ltr">X2 104K</code> در محفظه ۵ سانت نصب شوند. دو ترمینال AC هر ماژول <span dir="ltr">ZMPT</span> و ۳ پایه <span dir="ltr">NO/COM/NC</span> رله با سیم کوتاه به پدهای پل (<span dir="ltr">y=75.8mm</span>) داخل باکس وصل می‌شوند تا تمام پیچ‌بست سیم‌های ورودی روی لبه بیرون‌زده <span dir="ltr">(y=85.0mm)</span> انجام شود.
+                وریستور <code className="font-mono" dir="ltr">14D431K</code>، خازن <code className="font-mono" dir="ltr">X2 104K</code> و مقاومت <code className="font-mono" dir="ltr">100Ω 2W</code> در محفظه ۵ سانت نصب شوند. از آنجا که مسیر <span dir="ltr">L1*→COM</span>، نول مشترک <span dir="ltr">N*→ZMPT/SNUB/A2</span> و <span dir="ltr">NO→SNUB→A1</span> همگی از زیر مس برد سیم‌کشی شده‌اند، دیگر به هیچ سیم‌پل دستی زیر یا روی ماژول‌ها نیاز ندارید!
               </p>
             </div>
           </div>

@@ -288,10 +288,10 @@ export const ServerSetupPanel: React.FC<ServerSetupPanelProps> = ({
           <div>
             <div className="flex items-center gap-2 font-bold text-indigo-950 text-base">
               <RefreshCw className="w-4 h-4 text-indigo-700" />
-              <h2>آپدیت فوری سرور (نسخه ۶: اکانت خودکار باکس، زمان‌بند تقویمی، تله‌متری پاور/چیپ و تانل وب ماینر)</h2>
+              <h2>آپدیت فوری سرور (نسخه ۹: تشخیص ۱۸ ثانیه‌ای قطع ارتباط، ثبت ساعت دقیق قطع/وصل و هشدار فرمان)</h2>
             </div>
             <p className="text-xs text-indigo-900/90 mt-1 leading-6">
-              این دستور در ۱۰ ثانیه سرور شما را بدون پاک شدن تنظیمات یا رمز MQTT ارتقا می‌دهد: <strong>۱) اکانت خودکار باکس</strong> (نام کاربری = کد یکتای ماژول، رمز پیش‌فرض <span className="font-mono" dir="ltr">silentsho</span> + مدیریت کامل همه کاربران توسط ادمین)، <strong>۲)</strong> قفل دائمی دما تا رفع ایراد + تایمر پایداری بازگشت ولتاژ + زمان‌بند روزانه و تقویمی، <strong>۳)</strong> خواندن کامل پاور (ولتاژ/آمپر/وات)، دمای چیپ/برد، فن‌ها و تغییر استخر تمام برندها + <strong>باز کردن مستقیم صفحه وب ماینر از راه دور</strong>.
+              این دستور در ۱۰ ثانیه سرور شما را بدون پاک شدن تنظیمات یا رمز MQTT به نسخه ۹ ارتقا می‌دهد: <strong>۱) ناظر ۱۸ ثانیه‌ای قطعی (<span className="font-mono" dir="ltr">Watchdog</span>)</strong> + رفع باگ نمایش آنلاین کاذب پس از <code className="font-mono" dir="ltr">LWT</code>، <strong>۲) تاریخچه دقیق ساعت:دقیقه:ثانیه قطع و وصل (<span className="font-mono" dir="ltr">connHistoryByDevice</span>) و مدت زمان قطعی با بنر قرمز واضح</strong>، <strong>۳) هشدار فوری در داشبورد هنگام ارسال فرمان به باکس آفلاین یا قفل‌شده روی <span className="font-mono" dir="ltr">VoltLock</span></strong>، <strong>۴)</strong> آپدیت بی‌سیم <code className="font-mono" dir="ltr">.bin OTA</code> از سرور، درایور رله 2TY، تست ۶۰ ثانیه‌ای، و تانل ماینرها.
             </p>
           </div>
 

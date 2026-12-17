@@ -27,6 +27,8 @@ const PORT = ${webPort};
 const MQTT_URL = 'mqtt://127.0.0.1:${mqttPort}';
 const CREDS_FILE = path.join(__dirname, 'creds.json');
 const DB_FILE = path.join(__dirname, 'state.json');
+const OTA_DIR = path.join(__dirname, 'ota_bins');
+try { fs.mkdirSync(OTA_DIR, { recursive: true }); } catch (e) {}
 const DEFAULT_BOX_USER_PASS = 'silentsho';
 const DEFAULT_TZ_OFFSET_SEC = 12600; // Iran Standard Time UTC+3:30
 
@@ -45,6 +47,8 @@ try {
 const MAX_HISTORY_POINTS = 1200;
 const MAX_EVENTS = 150;
 const MAX_LOC_HISTORY = 120;
+const MAX_CONN_HISTORY = 120;
+const OFFLINE_TIMEOUT_MS = 18000;
 const HISTORY_INTERVAL_MS = 5000;
 
 const devices = {};
@@ -53,8 +57,11 @@ const richMinersUpdatedAt = {};
 const schedulesByDevice = {};
 const historyByDevice = {};
 const eventsByDevice = {};
+const connHistoryByDevice = {};
 const locationsByDevice = {};
 const locationHistoryByDevice = {};
+const otaStatusByDevice = {};
+const boxConfigLockUntil = {};
 const users = {};
 let geoConfig = { googleApiKey: '', unwiredToken: '' };
 const sessions = new Map();
@@ -94,6 +101,7 @@ try {
     Object.assign(schedulesByDevice, saved.schedulesByDevice || {});
     Object.assign(historyByDevice, saved.historyByDevice || {});
     Object.assign(eventsByDevice, saved.eventsByDevice || {});
+    Object.assign(connHistoryByDevice, saved.connHistoryByDevice || {});
     Object.assign(locationsByDevice, saved.locationsByDevice || {});
     Object.assign(locationHistoryByDevice, saved.locationHistoryByDevice || {});
     Object.assign(users, saved.users || {});
@@ -105,6 +113,17 @@ try {
     }
   }
 } catch (e) {}
+
+// بررسی وضعیت اولیه دستگاه‌ها پس از بوت مجدد سرور
+for (const devId of Object.keys(devices)) {
+  const d = devices[devId];
+  if (!d) continue;
+  if (!d.lastSeen || (Date.now() - d.lastSeen > OFFLINE_TIMEOUT_MS)) {
+    d.status = 'offline';
+    if (!d.disconnectedAt) d.disconnectedAt = d.lastSeen || Date.now();
+    if (!d.lastDisconnectReason) d.lastDisconnectReason = 'عدم دریافت پاسخ (آفلاین پس از بررسی سرور)';
+  }
+}
 
 // ساخت خودکار حساب مدیر کل فقط اگر هیچ ادمینی وجود نداشته باشد
 const hasAnyAdmin = Object.values(users).some(u => u && u.role === 'admin');
@@ -136,6 +155,7 @@ function scheduleSaveState() {
           schedulesByDevice,
           historyByDevice,
           eventsByDevice,
+          connHistoryByDevice,
           locationsByDevice,
           locationHistoryByDevice,
           users,
@@ -152,6 +172,70 @@ function pushEvent(devId, kind, text) {
   if (eventsByDevice[devId].length > MAX_EVENTS) {
     eventsByDevice[devId].length = MAX_EVENTS;
   }
+}
+
+function formatDurationFa(ms) {
+  const sec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  if (sec < 60) return sec + ' ثانیه';
+  const min = Math.floor(sec / 60);
+  const remS = sec % 60;
+  if (min < 60) return min + ' دقیقه' + (remS > 0 ? (' و ' + remS + ' ثانیه') : '');
+  const hr = Math.floor(min / 60);
+  const remM = min % 60;
+  return hr + ' ساعت' + (remM > 0 ? (' و ' + remM + ' دقیقه') : '');
+}
+
+function pushConnHistory(devId, state, reason, ts, durMs) {
+  if (!connHistoryByDevice[devId]) connHistoryByDevice[devId] = [];
+  connHistoryByDevice[devId].unshift({
+    ts: ts || Date.now(),
+    state,
+    reason: String(reason || ''),
+    durMs: durMs > 0 ? durMs : 0
+  });
+  if (connHistoryByDevice[devId].length > MAX_CONN_HISTORY) {
+    connHistoryByDevice[devId].length = MAX_CONN_HISTORY;
+  }
+}
+
+function markDeviceOnline(devId, reason) {
+  if (!devices[devId]) devices[devId] = { deviceId: devId };
+  const dev = devices[devId];
+  const wasOffline = dev.status !== 'online';
+  const now = Date.now();
+  dev.lastSeen = now;
+  if (wasOffline) {
+    const durMs = dev.disconnectedAt ? Math.max(0, now - dev.disconnectedAt) : 0;
+    dev.status = 'online';
+    dev.lastConnectedAt = now;
+    pushConnHistory(devId, 'online', reason || 'اتصال برقرار شد', now, durMs);
+    pushEvent(
+      devId,
+      'ok',
+      '🟢 باکس آنلاین و متصل به سرور شد' + (durMs > 0 ? (' (مدت قطعی قبلی: ' + formatDurationFa(durMs) + ')') : '')
+    );
+    publishTimeToDevice(devId);
+    scheduleSaveState();
+  }
+}
+
+function markDeviceOffline(devId, ts, reason) {
+  if (!devices[devId]) devices[devId] = { deviceId: devId };
+  const dev = devices[devId];
+  if (dev.status === 'offline') return;
+  const offTs = ts || Date.now();
+  dev.status = 'offline';
+  dev.disconnectedAt = offTs;
+  dev.lastDisconnectReason = String(reason || 'قطع ارتباط با سرور');
+  dev.disconnectCount = Number(dev.disconnectCount || 0) + 1;
+  pushConnHistory(devId, 'offline', dev.lastDisconnectReason, offTs, 0);
+  pushEvent(devId, 'err', '🔴 ارتباط باکس با سرور قطع شد! (' + dev.lastDisconnectReason + ')');
+  scheduleSaveState();
+}
+
+function isDeviceOnline(devId) {
+  const dev = devices[devId];
+  return Boolean(dev && dev.status === 'online' && dev.lastSeen && (Date.now() - dev.lastSeen <= OFFLINE_TIMEOUT_MS));
 }
 
 // ساخت خودکار حساب کاربری با نام کاربری = کد یکتای ماژول و رمز پیش‌فرض silentsho
@@ -462,7 +546,8 @@ function publishTimeToDevice(devId) {
 const client = mqtt.connect(MQTT_URL, {
   username: creds.user,
   password: creds.pass,
-  reconnectPeriod: 3000
+  keepalive: 20,
+  reconnectPeriod: 2000
 });
 
 client.on('connect', () => {
@@ -472,6 +557,7 @@ client.on('connect', () => {
   client.subscribe('silentsho/+/telemetry');
   client.subscribe('silentsho/+/miners');
   client.subscribe('silentsho/+/status');
+  client.subscribe('silentsho/+/ota');
   for (const devId of Object.keys(devices)) {
     publishTimeToDevice(devId);
     if (Array.isArray(schedulesByDevice[devId])) {
@@ -490,6 +576,17 @@ client.on('error', (err) => {
   console.error('MQTT error:', mqttLastError);
 });
 
+setInterval(() => {
+  const now = Date.now();
+  for (const devId of Object.keys(devices)) {
+    const dev = devices[devId];
+    if (!dev || dev.status === 'offline') continue;
+    if (dev.lastSeen && (now - dev.lastSeen > OFFLINE_TIMEOUT_MS)) {
+      markDeviceOffline(devId, dev.lastSeen, 'عدم دریافت تله‌متری بیش از ۱۸ ثانیه (Timeout)');
+    }
+  }
+}, 5000);
+
 client.on('message', (topic, message) => {
   const parts = topic.split('/');
   if (parts.length < 3) return;
@@ -498,22 +595,35 @@ client.on('message', (topic, message) => {
   const str = message.toString();
 
   if (!devices[devId]) devices[devId] = { deviceId: devId };
-  devices[devId].lastSeen = Date.now();
   ensureBoxUserAccount(devId);
 
   if (kind === 'status') {
-    const prevStatus = devices[devId].status;
-    devices[devId].status = str;
-    if (prevStatus !== str) {
-      pushEvent(devId, str === 'online' ? 'ok' : 'warn', str === 'online' ? 'برد ESP32 آنلاین شد' : 'برد ESP32 آفلاین شد');
-      if (str === 'online') {
-        publishTimeToDevice(devId);
-      }
+    if (str === 'online') {
+      markDeviceOnline(devId, 'اعلام اتصال آنلاین از ESP32 (MQTT)');
+    } else if (str === 'offline') {
+      markDeviceOffline(devId, Date.now(), 'قطع ناگهانی ارتباط (LWT Broker)');
     }
   } else if (kind === 'telemetry') {
     try {
       const payload = JSON.parse(str);
+      const prevDev = devices[devId] || {};
+      const lockActive = Date.now() < (boxConfigLockUntil[devId] || 0);
+      const keptPhase = lockActive ? prevDev.phaseCount : undefined;
+      const keptPowerMode = lockActive ? prevDev.powerMode : undefined;
+      const keptRelayLogic = lockActive ? prevDev.relayLogicMode : undefined;
+      const keptApSsid = lockActive ? prevDev.apSsid : undefined;
+      const keptProt = lockActive && prevDev.prot ? Object.assign({}, prevDev.prot) : null;
+
+      markDeviceOnline(devId, 'دریافت تله‌متری زنده از ESP32');
       Object.assign(devices[devId], payload, { status: 'online', lastSeen: Date.now() });
+      if (lockActive) {
+        if (keptPhase !== undefined) devices[devId].phaseCount = keptPhase;
+        if (keptPowerMode !== undefined) devices[devId].powerMode = keptPowerMode;
+        if (keptRelayLogic !== undefined) devices[devId].relayLogicMode = keptRelayLogic;
+        if (keptApSsid !== undefined) devices[devId].apSsid = keptApSsid;
+        if (keptProt) devices[devId].prot = keptProt;
+      }
+
       const cur = devices[devId];
       const prev = prevRuntime[devId] || {};
       let stateChanged = false;
@@ -558,18 +668,23 @@ client.on('message', (topic, message) => {
         stateChanged = true;
         pushEvent(devId, cur.schedOff ? 'warn' : 'ok', cur.schedOff ? ('قطع خودکار بر اساس زمان‌بند: ' + (cur.schedLabel || '')) : 'پایان بازه زمان‌بند');
       }
+      if (cur.cmdNote && prev.cmdNote !== cur.cmdNote && String(cur.cmdNote).startsWith('Refused')) {
+        pushEvent(devId, 'err', 'فرمان توسط برد رد شد: ' + cur.cmdNote);
+      }
 
       prevRuntime[devId] = {
         relay: Boolean(cur.relay),
         thermalLock: Boolean(cur.thermalLock),
         voltLock: Boolean(cur.voltLock),
         voltReason: cur.voltReason || '',
-        schedOff: Boolean(cur.schedOff)
+        schedOff: Boolean(cur.schedOff),
+        cmdNote: cur.cmdNote || ''
       };
 
       recordHistoryPoint(devId, cur, stateChanged);
     } catch (e) {}
   } else if (kind === 'miners') {
+    devices[devId].lastSeen = Date.now();
     try {
       const parsed = JSON.parse(str);
       const list = parsed.miners || [];
@@ -589,6 +704,19 @@ client.on('message', (topic, message) => {
         recordHistoryPoint(devId, devices[devId], false);
       }
     } catch (e) {}
+  } else if (kind === 'ota') {
+    devices[devId].lastSeen = Date.now();
+    try {
+      const ota = JSON.parse(str);
+      otaStatusByDevice[devId] = Object.assign({ ts: Date.now() }, ota);
+      if (ota.state === 'done' || ota.state === 'error' || ota.state === 'downloading') {
+        pushEvent(
+          devId,
+          ota.state === 'error' ? 'err' : (ota.state === 'done' ? 'ok' : 'info'),
+          'آپدیت OTA: ' + (ota.msg || ota.state) + (ota.pct != null ? (' (' + ota.pct + '%)') : '')
+        );
+      }
+    } catch (e) {}
   }
 
   scheduleSaveState();
@@ -597,6 +725,7 @@ client.on('message', (topic, message) => {
 const app = express();
 app.use('/api/device-proxy-res', express.raw({ type: '*/*', limit: '512kb' }));
 app.use('/miner-proxy', express.raw({ type: '*/*', limit: '256kb' }));
+app.use('/api/ota/upload', express.raw({ type: '*/*', limit: '4mb' }));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -862,6 +991,7 @@ app.get('/api/state', requireAuth, async (req, res) => {
   const outSchedules = {};
   const outHistory = {};
   const outEvents = {};
+  const outConnHistory = {};
   const outLocations = {};
   const outLocHistory = {};
 
@@ -877,6 +1007,7 @@ app.get('/api/state', requireAuth, async (req, res) => {
     outSchedules[id] = schedulesByDevice[id] || [];
     outHistory[id] = historyByDevice[id] || [];
     outEvents[id] = eventsByDevice[id] || [];
+    outConnHistory[id] = connHistoryByDevice[id] || [];
     if (isAdmin) {
       outLocations[id] = locationsByDevice[id] || { deviceId: id };
       outLocHistory[id] = locationHistoryByDevice[id] || [];
@@ -916,6 +1047,8 @@ app.get('/api/state', requireAuth, async (req, res) => {
     schedulesByDevice: outSchedules,
     historyByDevice: outHistory,
     eventsByDevice: outEvents,
+    connHistoryByDevice: outConnHistory,
+    otaStatusByDevice,
     locationsByDevice: isAdmin ? outLocations : undefined,
     locationHistoryByDevice: isAdmin ? outLocHistory : undefined,
     ownersByDevice,
@@ -925,11 +1058,39 @@ app.get('/api/state', requireAuth, async (req, res) => {
 });
 
 app.post('/api/relay', requireAuth, (req, res) => {
-  const { deviceId, state } = req.body || {};
+  const { deviceId, state, mode } = req.body || {};
   if (!deviceId) return res.status(400).json({ error: 'deviceId required' });
   if (!canAccessDevice(req.user, deviceId)) return res.status(403).json({ error: 'forbidden' });
-  client.publish('silentsho/' + deviceId + '/cmd/relay', state ? 'ON' : 'OFF');
-  pushEvent(deviceId, 'info', (state ? 'فرمان دستی روشن از پنل (' : 'فرمان دستی خاموش از پنل (') + req.user.username + ')');
+
+  const online = isDeviceOnline(deviceId);
+  const dev = devices[deviceId] || {};
+
+  if (mode === 'test_60s') {
+    client.publish('silentsho/' + deviceId + '/cmd/relay', 'TEST_60S');
+    pushEvent(deviceId, 'info', 'تست ۶۰ ثانیه‌ای رله (بدون برق شهر) ارسال شد (' + req.user.username + ')');
+  } else {
+    client.publish('silentsho/' + deviceId + '/cmd/relay', state ? 'ON' : 'OFF');
+    pushEvent(deviceId, 'info', (state ? 'فرمان دستی روشن از پنل (' : 'فرمان دستی خاموش از پنل (') + req.user.username + ')');
+  }
+
+  if (!online) {
+    pushEvent(deviceId, 'warn', '⚠️ هشدار: باکس در لحظه ارسال دستور آفلاین بود (تا وصل شدن مجدد باکس به سرور اجرا نمی‌شود)');
+    scheduleSaveState();
+    return res.json({
+      ok: true,
+      offlineWarning: true,
+      warning: '⚠️ باکس در حال حاضر به سرور متصل نیست (آفلاین)! دستور ارسال شد اما تا زمان اتصال مجدد باکس اجرا نمی‌شود.'
+    });
+  }
+  if (state && mode !== 'test_60s' && dev.voltLock) {
+    scheduleSaveState();
+    return res.json({
+      ok: true,
+      voltLockWarning: true,
+      warning: '⚡ قفل ولتاژ باکس فعال است (' + (dev.voltReason || 'ولتاژ خارج از بازه/قطع') + '). برای تست روی بردبرد بدون برق ۲۲۰V دکمه نارنجی «تست رله ۶۰ ثانیه» را بزنید یا حفاظت ولتاژ را موقتاً غیرفعال کنید.'
+    });
+  }
+
   scheduleSaveState();
   res.json({ ok: true });
 });
@@ -938,10 +1099,86 @@ app.post('/api/config', requireAuth, (req, res) => {
   const { deviceId, config } = req.body || {};
   if (!deviceId || !config) return res.status(400).json({ error: 'invalid payload' });
   if (!canAccessDevice(req.user, deviceId)) return res.status(403).json({ error: 'forbidden' });
+
+  if (!devices[deviceId]) devices[deviceId] = { deviceId };
+  const dev = devices[deviceId];
+  if (!dev.prot) dev.prot = {};
+  if (typeof config.phaseCount === 'number' && config.phaseCount >= 1 && config.phaseCount <= 3) dev.phaseCount = config.phaseCount;
+  if (typeof config.powerMode === 'number') dev.powerMode = config.powerMode;
+  if (typeof config.relayLogicMode === 'number') dev.relayLogicMode = config.relayLogicMode;
+  if (typeof config.apSsid === 'string' && config.apSsid.trim()) dev.apSsid = config.apSsid.trim();
+  if (typeof config.tempProtEnabled === 'boolean') dev.prot.tProt = config.tempProtEnabled;
+  if (typeof config.tempLimit === 'number') dev.prot.tLim = config.tempLimit;
+  if (typeof config.tempOffset === 'number') dev.prot.tOff = config.tempOffset;
+  if (typeof config.voltProtEnabled === 'boolean') dev.prot.vProt = config.voltProtEnabled;
+  if (typeof config.voltMin === 'number') dev.prot.vMin = config.voltMin;
+  if (typeof config.voltMax === 'number') dev.prot.vMax = config.voltMax;
+  if (typeof config.voltRestoreSec === 'number') dev.prot.vRest = config.voltRestoreSec;
+  if (typeof config.powerOnDelaySec === 'number') dev.prot.pwrDelay = config.powerOnDelaySec;
+  if (typeof config.minerUser === 'string') dev.prot.minUser = config.minerUser;
+  boxConfigLockUntil[deviceId] = Date.now() + 15000;
+
+  const online = isDeviceOnline(deviceId);
   client.publish('silentsho/' + deviceId + '/cmd/config', JSON.stringify(config));
-  pushEvent(deviceId, 'info', 'تنظیمات جدید به ESP32 ارسال شد (' + req.user.username + ')');
+  pushEvent(deviceId, 'info', 'تنظیمات جدید به ESP32 ارسال و قفل همگام‌سازی فعال شد (' + req.user.username + ')');
   scheduleSaveState();
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    offlineWarning: !online,
+    warning: online ? '' : '⚠️ تنظیمات روی سرور ذخیره شد اما چون باکس آفلاین است، تا اتصال مجدد روی ESP32 اعمال نمی‌شود.'
+  });
+});
+
+// ================= آپدیت از راه دور فریمور ESP32 از طریق سرور (Server Pull OTA) =================
+app.post('/api/ota/upload', requireAdmin, (req, res) => {
+  const devId = String(req.query.deviceId || req.headers['x-ota-dev-id'] || '').trim();
+  if (!devId) return res.status(400).json({ error: 'شناسه باکس الزامی است' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 100000) {
+    return res.status(400).json({ error: 'فایل فریمور (.bin) معتبر نیست یا حجم آن کمتر از ۱۰۰ کیلوبایت است' });
+  }
+  if (req.body[0] !== 0xE9) {
+    return res.status(400).json({ error: 'این فایل باینری ESP32 نیست (هدر 0xE9 ندارد)' });
+  }
+
+  const safeDev = devId.replace(/[^a-zA-Z0-9_.-]/g, '');
+  const fname = 'fw_' + safeDev + '_' + Date.now() + '.bin';
+  const outPath = path.join(OTA_DIR, fname);
+  fs.writeFileSync(outPath, req.body);
+
+  const md5 = crypto.createHash('md5').update(req.body).digest('hex');
+  const hostHeader = String(req.headers.host || ('127.0.0.1:' + PORT));
+  const downloadUrl = 'http://' + hostHeader + '/api/device-ota/' + fname;
+
+  otaStatusByDevice[devId] = {
+    state: 'queued',
+    pct: 0,
+    size: req.body.length,
+    md5,
+    msg: 'فایل آماده شد؛ دستور دانلود برای ESP32 ارسال گردید',
+    ts: Date.now()
+  };
+
+  client.publish('silentsho/' + devId + '/cmd/ota', JSON.stringify({
+    url: downloadUrl,
+    md5,
+    size: req.body.length
+  }));
+  pushEvent(devId, 'info', 'دستور آپدیت فریمور از راه دور (OTA: ' + Math.round(req.body.length / 1024) + ' KB) ارسال شد');
+  scheduleSaveState();
+  res.json({ ok: true, size: req.body.length, md5, url: downloadUrl });
+});
+
+app.get('/api/device-ota/:tokenFile', (req, res) => {
+  const fname = String(req.params.tokenFile || '').trim();
+  if (!/^fw_[a-zA-Z0-9_.-]+_\\d+\\.bin$/.test(fname)) {
+    return res.status(400).send('Invalid firmware token');
+  }
+  const fullPath = path.resolve(OTA_DIR, fname);
+  if (!fullPath.startsWith(path.resolve(OTA_DIR) + path.sep) || !fs.existsSync(fullPath)) {
+    return res.status(404).send('Firmware file not found');
+  }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.sendFile(fullPath);
 });
 
 app.post('/api/schedule', requireAuth, (req, res) => {
@@ -1492,6 +1729,8 @@ let lastData = null;
 let currentUser = null;
 const expandedMiners = {};
 const editingPoolMiner = {};
+const dirtyFormCache = {};
+const actionNoticeByDev = {};
 
 function esc(str) {
   return String(str == null ? '' : str)
@@ -1514,10 +1753,21 @@ function fmtTime(ts) {
 function fmtDateTime(ts) {
   if (!ts) return '-';
   try {
-    return new Date(ts).toLocaleString('fa-IR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+    return new Date(ts).toLocaleString('fa-IR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit' });
   } catch (e) {
-    return new Date(ts).toISOString().slice(0, 16);
+    return new Date(ts).toISOString().slice(0, 19);
   }
+}
+
+function fmtDurFa(ms) {
+  const sec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+  if (sec < 60) return sec + ' ثانیه';
+  const min = Math.floor(sec / 60);
+  const remS = sec % 60;
+  if (min < 60) return min + ' دقیقه' + (remS > 0 ? (' و ' + remS + ' ثانیه') : '');
+  const hr = Math.floor(min / 60);
+  const remM = min % 60;
+  return hr + ' ساعت' + (remM > 0 ? (' و ' + remM + ' دقیقه') : '');
 }
 
 function fmtMinOfDay(m) {
@@ -1717,10 +1967,11 @@ function renderFleetLocationBar(ids, data) {
     const hasCoords = best.lat != null && best.lon != null && !isNaN(best.lat) && !isNaN(best.lon);
     const cityLabel = [loc.regionName || loc.customerRegion, loc.city || loc.customerCity].filter(Boolean).join(' / ') || 'در انتظار داده';
     const ispLabel = loc.isp || loc.customerIsp || '-';
-    const isFresh = d.lastSeen && (data.serverTime - d.lastSeen < 20000);
+    const isFresh = Boolean(d.lastSeen && (data.serverTime - d.lastSeen < 18000));
+    const isOnline = (d.status !== 'offline') && isFresh;
     return '<tr>' +
       '<td dir="ltr" style="font-family:monospace;font-weight:bold">' + esc(id) + '</td>' +
-      '<td><span class="badge ' + (isFresh ? 'b-ok' : 'b-warn') + '">' + (isFresh ? 'آنلاین' : 'آفلاین/منتظر') + '</span></td>' +
+      '<td><span class="badge ' + (isOnline ? 'b-ok' : 'b-err') + '">' + (isOnline ? 'آنلاین' : 'آفلاین') + '</span></td>' +
       '<td>' + esc(owners.map(o => o.displayName + (o.phone ? (' (' + o.phone + ')') : '')).join('، ') || 'بدون مالک') + '</td>' +
       '<td>' + esc(cityLabel) + '<br/><span style="font-size:10px;color:#64748b">' + esc(ispLabel) + '</span></td>' +
       '<td dir="ltr" style="font-size:11px;font-family:monospace">' + esc(loc.publicIp || loc.customerIp || '-') + '<br/><span style="color:#64748b">' + esc(loc.routerSsid || '-') + ' (' + esc(loc.routerBssid || '-') + ')</span></td>' +
@@ -1983,23 +2234,36 @@ function renderSchedulePanel(id, d, rules) {
 
 function renderProtectionForm(id, d) {
   const p = d.prot || {};
+  const df = dirtyFormCache[id] || {};
+  const vTprot = df['pr-tprot-' + id] !== undefined ? df['pr-tprot-' + id] : (p.tProt !== false ? '1' : '0');
+  const vTlim = df['pr-tlim-' + id] !== undefined ? df['pr-tlim-' + id] : (p.tLim ?? 70);
+  const vToff = df['pr-toff-' + id] !== undefined ? df['pr-toff-' + id] : (p.tOff ?? 0);
+  const vVprot = df['pr-vprot-' + id] !== undefined ? df['pr-vprot-' + id] : (p.vProt !== false ? '1' : '0');
+  const vVmin = df['pr-vmin-' + id] !== undefined ? df['pr-vmin-' + id] : (p.vMin ?? 185);
+  const vVmax = df['pr-vmax-' + id] !== undefined ? df['pr-vmax-' + id] : (p.vMax ?? 250);
+  const vVrest = df['pr-vrest-' + id] !== undefined ? df['pr-vrest-' + id] : (p.vRest ?? 15);
+  const vPmode = df['pr-pmode-' + id] !== undefined ? df['pr-pmode-' + id] : String(Number(d.powerMode ?? 0));
+  const vPdel = df['pr-pdel-' + id] !== undefined ? df['pr-pdel-' + id] : (p.pwrDelay ?? 5);
+  const vRelLogic = df['pr-rellogic-' + id] !== undefined ? df['pr-rellogic-' + id] : String(Number(d.relayLogicMode ?? 0));
+  const vMinU = df['pr-minu-' + id] !== undefined ? df['pr-minu-' + id] : (p.minUser || 'root');
+
   return '<div class="subcard">' +
-    '<h3 style="margin:0 0 8px;font-size:14px;">🛡️ تنظیمات حفاظت دما، بازه ولتاژ و ریکاوری خودکار</h3>' +
+    '<h3 style="margin:0 0 8px;font-size:14px;">🛡️ تنظیمات حفاظت دما، بازه ولتاژ و منطق رله</h3>' +
     '<form class="prot-cfg-form" data-dev="' + esc(id) + '">' +
       '<div class="frow">' +
-        '<div><label>حفاظت دما (قفل دائمی)</label><select id="pr-tprot-' + esc(id) + '"><option value="1" ' + (p.tProt !== false ? 'selected' : '') + '>فعال (پیشنهادی)</option><option value="0" ' + (p.tProt === false ? 'selected' : '') + '>غیرفعال</option></select></div>' +
-        '<div><label>حد قطع دمای باکس (°C)</label><input id="pr-tlim-' + esc(id) + '" type="number" step="0.5" dir="ltr" value="' + esc(p.tLim ?? 70) + '" /></div>' +
-        '<div><label>کالیبراسیون سنسور دما (°C)</label><input id="pr-toff-' + esc(id) + '" type="number" step="0.5" dir="ltr" value="' + esc(p.tOff ?? 0) + '" /></div>' +
-        '<div><label>حفاظت ولتاژ</label><select id="pr-vprot-' + esc(id) + '"><option value="1" ' + (p.vProt !== false ? 'selected' : '') + '>فعال (پیشنهادی)</option><option value="0" ' + (p.vProt === false ? 'selected' : '') + '>غیرفعال</option></select></div>' +
-        '<div><label>حداقل ولتاژ مجاز (V)</label><input id="pr-vmin-' + esc(id) + '" type="number" step="1" dir="ltr" value="' + esc(p.vMin ?? 185) + '" /></div>' +
-        '<div><label>حداکثر ولتاژ مجاز (V)</label><input id="pr-vmax-' + esc(id) + '" type="number" step="1" dir="ltr" value="' + esc(p.vMax ?? 250) + '" /></div>' +
-        '<div><label>حداکثر اختلاف فاز (V)</label><input id="pr-vimb-' + esc(id) + '" type="number" step="1" dir="ltr" value="' + esc(p.vImb ?? 25) + '" /></div>' +
-        '<div><label>زمان پایداری ولتاژ قبل از وصل (ثانیه)</label><input id="pr-vrest-' + esc(id) + '" type="number" min="3" max="1800" dir="ltr" value="' + esc(p.vRest ?? 15) + '" /></div>' +
+        '<div><label>حفاظت دما (قفل دائمی)</label><select id="pr-tprot-' + esc(id) + '"><option value="1" ' + (vTprot === '1' ? 'selected' : '') + '>فعال (پیشنهادی)</option><option value="0" ' + (vTprot === '0' ? 'selected' : '') + '>غیرفعال</option></select></div>' +
+        '<div><label>حد قطع دمای باکس (°C)</label><input id="pr-tlim-' + esc(id) + '" type="number" step="0.5" dir="ltr" value="' + esc(vTlim) + '" /></div>' +
+        '<div><label>کالیبراسیون سنسور دما (°C)</label><input id="pr-toff-' + esc(id) + '" type="number" step="0.5" dir="ltr" value="' + esc(vToff) + '" /></div>' +
+        '<div><label>حفاظت ولتاژ</label><select id="pr-vprot-' + esc(id) + '"><option value="1" ' + (vVprot === '1' ? 'selected' : '') + '>فعال (پیشنهادی)</option><option value="0" ' + (vVprot === '0' ? 'selected' : '') + '>غیرفعال</option></select></div>' +
+        '<div><label>حداقل ولتاژ مجاز (V)</label><input id="pr-vmin-' + esc(id) + '" type="number" step="1" dir="ltr" value="' + esc(vVmin) + '" /></div>' +
+        '<div><label>حداکثر ولتاژ مجاز (V)</label><input id="pr-vmax-' + esc(id) + '" type="number" step="1" dir="ltr" value="' + esc(vVmax) + '" /></div>' +
+        '<div><label>زمان پایداری ولتاژ قبل از وصل (ثانیه)</label><input id="pr-vrest-' + esc(id) + '" type="number" min="3" max="1800" dir="ltr" value="' + esc(vVrest) + '" /></div>' +
       '</div>' +
       '<div class="frow">' +
-        '<div><label>رفتار رله پس از قطع/وصل برق</label><select id="pr-pmode-' + esc(id) + '"><option value="0" ' + (Number(d.powerMode) === 0 ? 'selected' : '') + '>خاموش بماند</option><option value="1" ' + (Number(d.powerMode) === 1 ? 'selected' : '') + '>روشن خودکار</option><option value="2" ' + (Number(d.powerMode) === 2 ? 'selected' : '') + '>مطابق آخرین وضعیت (حافظه‌دار)</option></select></div>' +
-        '<div><label>تاخیر استارتاپ اولیه (ثانیه)</label><input id="pr-pdel-' + esc(id) + '" type="number" min="0" max="600" dir="ltr" value="' + esc(p.pwrDelay ?? 5) + '" /></div>' +
-        '<div><label>نام کاربری پیش‌فرض ماینرها (HTTP/Digest)</label><input id="pr-minu-' + esc(id) + '" dir="ltr" value="' + esc(p.minUser || 'root') + '" /></div>' +
+        '<div><label>حالت تحریک رله (GPIO23)</label><select id="pr-rellogic-' + esc(id) + '"><option value="0" ' + (vRelLogic === '0' ? 'selected' : '') + '>Open-Drain Hi-Z (پیش‌فرض ماژول 2TY)</option><option value="1" ' + (vRelLogic === '1' ? 'selected' : '') + '>Active-LOW (خروجی 0/3.3V)</option><option value="2" ' + (vRelLogic === '2' ? 'selected' : '') + '>Active-HIGH (رله 3.3V مثبت)</option></select></div>' +
+        '<div><label>رفتار رله پس از قطع/وصل برق</label><select id="pr-pmode-' + esc(id) + '"><option value="0" ' + (vPmode === '0' ? 'selected' : '') + '>خاموش بماند</option><option value="1" ' + (vPmode === '1' ? 'selected' : '') + '>روشن خودکار</option><option value="2" ' + (vPmode === '2' ? 'selected' : '') + '>مطابق آخرین وضعیت (حافظه‌دار)</option></select></div>' +
+        '<div><label>تاخیر استارتاپ اولیه (ثانیه)</label><input id="pr-pdel-' + esc(id) + '" type="number" min="0" max="600" dir="ltr" value="' + esc(vPdel) + '" /></div>' +
+        '<div><label>نام کاربری پیش‌فرض ماینرها</label><input id="pr-minu-' + esc(id) + '" dir="ltr" value="' + esc(vMinU) + '" /></div>' +
         '<div><label>رمز پیش‌فرض ماینرها (اختیاری)</label><input id="pr-minp-' + esc(id) + '" type="password" dir="ltr" placeholder="پیش‌فرض root" /></div>' +
       '</div>' +
       '<button class="btn on" type="submit">ذخیره و ارسال تنظیمات حفاظت روی باکس</button>' +
@@ -2023,6 +2287,32 @@ function renderMinerDetailRow(devId, m) {
   const poolsHtml = pools.length
     ? pools.map((pl, i) => '<div style="font-size:11px;direction:ltr;">P' + (i + 1) + ' [' + esc(pl.status || '-') + ']: ' + esc(pl.url || '-') + ' | Worker: ' + esc(pl.user || '-') + '</div>').join('')
     : '<div style="font-size:11px;direction:ltr;">Pool: ' + esc(m.pool || '-') + ' (' + esc(m.poolUser || '-') + ')</div>';
+
+  const vinVal = Number(psu.vin || m.vin || 0);
+  const iinVal = Number(psu.iin || m.iin || 0);
+  const wattVal = Number(psu.watt || m.watt || 0);
+  const voutVal = Number(psu.vout || 0);
+  const wattPct = Math.min(100, Math.round((wattVal / 4000) * 100));
+  const accVal = Number(m.acc || 0);
+  const rejVal = Number(m.rej || 0);
+  const hwVal = Number(m.hw || 0);
+  const upMins = Math.round(Number(m.up || 0) / 60);
+  const shareSum = Math.max(1, accVal + rejVal);
+  const accPct = Math.round((accVal / shareSum) * 100);
+
+  const metricsPanel =
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:8px;">' +
+      '<div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;">' +
+        '<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:bold;color:#0f172a;"><span>پاور دستگاه (PSU)</span><span dir="ltr">' + esc(wattVal) + ' W</span></div>' +
+        '<svg viewBox="0 0 200 10" style="width:100%;height:10px;margin:5px 0;display:block;"><rect x="0" y="0" width="200" height="10" rx="5" fill="#e2e8f0"/><rect x="0" y="0" width="' + (wattPct * 2) + '" height="10" rx="5" fill="' + (wattPct > 88 ? '#dc2626' : '#0284c7') + '"/></svg>' +
+        '<div style="font-size:11px;color:#334155;" dir="ltr">Vin: <b>' + esc(vinVal) + 'V</b> · Iin: <b>' + esc(iinVal) + 'A</b> · Vout: <b>' + esc(voutVal) + 'V</b></div>' +
+      '</div>' +
+      '<div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;">' +
+        '<div style="display:flex;justify-content:space-between;font-size:11px;font-weight:bold;color:#0f172a;"><span>سلامت استخر و آپ‌تایم</span><span dir="ltr">' + esc(upMins) + ' min</span></div>' +
+        '<svg viewBox="0 0 200 10" style="width:100%;height:10px;margin:5px 0;display:block;"><rect x="0" y="0" width="200" height="10" rx="5" fill="#fee2e2"/><rect x="0" y="0" width="' + (accPct * 2) + '" height="10" rx="5" fill="#16a34a"/></svg>' +
+        '<div style="font-size:11px;" dir="ltr">Acc: <b style="color:#15803d">' + esc(accVal) + '</b> · Rej: <b style="color:' + (rejVal > 0 ? '#dc2626' : '#334155') + '">' + esc(rejVal) + '</b> · HW: <b style="color:' + (hwVal > 0 ? '#dc2626' : '#334155') + '">' + esc(hwVal) + '</b></div>' +
+      '</div>' +
+    '</div>';
 
   const poolFormHtml = showPoolEdit
     ? '<form class="miner-pool-form" data-dev="' + esc(devId) + '" data-ip="' + esc(m.ip) + '" style="margin-top:8px;padding:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;">' +
@@ -2048,9 +2338,8 @@ function renderMinerDetailRow(devId, m) {
         '<div style="flex:1;min-width:240px;">' +
           '<div style="font-size:11px;"><strong>هش‌بردها و دمای چیپ/برد:</strong> ' + boardHtml + '</div>' +
           '<div style="font-size:11px;margin-top:4px;"><strong>تمام فن‌ها (RPM):</strong> <span dir="ltr">' + esc(fans.join(' / ') || '-') + '</span> · <strong>فریمور:</strong> <span dir="ltr">' + esc(m.fw || '-') + '</span> · <strong>MAC:</strong> <span dir="ltr">' + esc(m.mac || '-') + '</span></div>' +
-          '<div style="font-size:11px;margin-top:4px;"><strong>پاور دستگاه (PSU):</strong> <span dir="ltr">Vin=' + esc(psu.vin || m.vin || 0) + 'V | Iin=' + esc(psu.iin || m.iin || 0) + 'A | Power=' + esc(psu.watt || m.watt || 0) + 'W | Vout=' + esc(psu.vout || 0) + 'V</span></div>' +
-          '<div style="font-size:11px;margin-top:4px;"><strong>شیرها:</strong> <span dir="ltr">Acc=' + esc(m.acc || 0) + ' | Rej=' + esc(m.rej || 0) + ' | HW=' + esc(m.hw || 0) + ' | Up=' + esc(Math.round((m.up || 0) / 60)) + 'm</span></div>' +
-          '<div style="margin-top:4px;"><strong>استخرها:</strong> ' + poolsHtml + '</div>' +
+          metricsPanel +
+          '<div style="margin-top:6px;"><strong>استخرها:</strong> ' + poolsHtml + '</div>' +
         '</div>' +
         '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
           '<button class="btn sec" type="button" data-act="openpool" data-dev="' + esc(devId) + '" data-ip="' + esc(m.ip) + '">تغییر استخر</button>' +
@@ -2078,10 +2367,10 @@ function renderApp() {
 
   if (data.mqttConnected) {
     mqttBadge.className = 'badge b-ok';
-    mqttBadge.textContent = 'سیستم متصل است ✅';
+    mqttBadge.textContent = 'بروکر سرور آنلاین ✅ (وضعیت باکس‌ها زیر هر کارت)';
   } else {
     mqttBadge.className = 'badge b-err';
-    mqttBadge.textContent = 'عدم ارتباط با دستگاه';
+    mqttBadge.textContent = 'عدم ارتباط سرور با بروکر MQTT';
   }
   syncBadge.textContent = 'آخرین بررسی: ' + fmtTime(data.serverTime);
 
@@ -2117,11 +2406,13 @@ function renderApp() {
     const fullHist = data.historyByDevice[id] || [];
     const hist = filterHistory(fullHist, data.serverTime);
     const events = data.eventsByDevice[id] || [];
+    const connHist = (data.connHistoryByDevice && data.connHistoryByDevice[id]) || [];
     const loc = (isAdmin && data.locationsByDevice && data.locationsByDevice[id]) || {};
     const locHistory = (isAdmin && data.locationHistoryByDevice && data.locationHistoryByDevice[id]) || [];
     const owners = (isAdmin && data.ownersByDevice && data.ownersByDevice[id]) || [];
     const latestPt = hist.length ? hist[hist.length - 1] : null;
-    const isFresh = d.lastSeen && (data.serverTime - d.lastSeen < 20000);
+    const isFresh = Boolean(d.lastSeen && (data.serverTime - d.lastSeen < 18000));
+    const isOnline = (d.status !== 'offline') && isFresh;
     const pCnt = Number(d.phaseCount || 3);
 
     const totalTH = miners.reduce((acc, m) => acc + Number(m.th || 0), 0);
@@ -2195,20 +2486,52 @@ function renderApp() {
 
     const evHtml = events.slice(0, 40).map(ev => {
       const cls = ev.kind === 'err' ? 'ev ev-err' : ev.kind === 'ok' ? 'ev ev-ok' : ev.kind === 'warn' ? 'ev ev-warn' : 'ev';
-      return '<div class="' + cls + '"><span>' + esc(ev.text) + '</span><span style="opacity:.75;white-space:nowrap" dir="ltr">' + esc(fmtTime(ev.ts)) + '</span></div>';
+      return '<div class="' + cls + '"><span>' + esc(ev.text) + '</span><span style="opacity:.75;white-space:nowrap" dir="ltr">' + esc(fmtDateTime(ev.ts)) + '</span></div>';
+    }).join('');
+
+    const connHtml = connHist.slice(0, 30).map(ch => {
+      const isOff = ch.state === 'offline';
+      return '<div class="ev ' + (isOff ? 'ev-err' : 'ev-ok') + '">' +
+        '<span><b>' + (isOff ? '🔴 قطع ارتباط' : '🟢 اتصال مجدد') + '</b> — ' + esc(ch.reason || '-') + (ch.durMs ? (' (مدت قطعی: ' + esc(fmtDurFa(ch.durMs)) + ')') : '') + '</span>' +
+        '<span style="opacity:.85;white-space:nowrap;font-family:monospace" dir="ltr">' + esc(fmtDateTime(ch.ts)) + '</span>' +
+      '</div>';
     }).join('');
 
     const v1Text = Number(d.v1 || 0) < 8 ? (Number(d.v1 || 0) + ' V (بدون AC)') : (d.v1 + ' V');
     const tempText = d.sensorOk ? (d.temp + ' °C') : 'سنسور وصل نیست';
 
+    const otaInfo = (data.otaStatusByDevice && data.otaStatusByDevice[id]) || null;
+    const validLanIp = d.ip && /^(\\d{1,3}\\.){3}\\d{1,3}$/.test(String(d.ip));
+    const lanLinkHtml = validLanIp
+      ? ('<a href="http://' + esc(d.ip) + '/" target="_blank" rel="noopener" style="color:#0369a1;font-family:monospace;font-weight:bold;text-decoration:underline" dir="ltr">http://' + esc(d.ip) + '</a> · <a href="http://' + esc(id) + '.local/" target="_blank" rel="noopener" style="color:#0369a1;font-family:monospace" dir="ltr">http://' + esc(id) + '.local</a>')
+      : '<code dir="ltr">-</code>';
+
+    const notice = actionNoticeByDev[id] && (Date.now() - actionNoticeByDev[id].ts < 14000) ? actionNoticeByDev[id] : null;
+    const offBannerHtml = !isOnline
+      ? ('<div style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;padding:9px 12px;border-radius:10px;font-size:12px;margin-bottom:10px;font-weight:bold;">' +
+          '🔴 ارتباط این باکس با سرور در حال حاضر قطع است! ' +
+          'زمان دقیق قطعی: <span dir="ltr">' + esc(fmtDateTime(d.disconnectedAt || d.lastSeen)) + '</span>' +
+          (d.disconnectedAt ? (' (مدت قطعی فعلی: ' + esc(fmtDurFa(Math.max(0, data.serverTime - d.disconnectedAt))) + ')') : '') +
+          ' · علت: ' + esc(d.lastDisconnectReason || 'عدم دریافت تله‌متری') +
+          '<div style="font-weight:normal;font-size:11px;margin-top:3px;color:#7f1d1d;">تا زمانی که باکس آنلاین نشود، فرمان‌های روشن/خاموش به آن نمی‌رسد. اگر به تازگی کد را آپلود کرده‌اید، یکی‌بودن رمز MQTT داخل کد ESP32 با رمز سرور (<code>/opt/silentsho-server/creds.json</code>) را در صفحه <code>/tech</code> چک کنید.</div>' +
+        '</div>')
+      : '';
+
     return '<div class="card">' +
       '<div class="card-head">' +
         '<div>' +
           '<h2 style="margin:0;font-size:16px;">باکس: <code dir="ltr">' + esc(id) + '</code> ' +
-            '<span class="badge ' + (isFresh ? 'b-ok' : 'b-warn') + '">' + (isFresh ? 'آنلاین' : 'بدون پیام تازه') + '</span> ' +
+            '<span class="badge ' + (isOnline ? 'b-ok' : 'b-err') + '">' + (isOnline ? '🟢 آنلاین و متصل به سرور' : '🔴 ارتباط با سرور قطع است!') + '</span> ' +
             locks.join(' ') +
           '</h2>' +
-          '<div style="font-size:11px;color:#64748b;margin-top:4px;">IP محلی: <code dir="ltr">' + esc(d.ip || '-') + '</code> · آنتن: <span dir="ltr">' + esc(d.rssi ?? '-') + ' dBm</span> · آخرین گزارش: ' + esc(agoText(d.lastSeen, data.serverTime)) + '</div>' +
+          '<div style="font-size:11px;color:#475569;margin-top:5px;">' +
+            'پنل محلی باکس: ' + lanLinkHtml +
+            ' · آنتن: <span dir="ltr">' + esc(d.rssi ?? '-') + ' dBm</span>' +
+            ' · آخرین پیام زنده: <b>' + esc(fmtDateTime(d.lastSeen)) + '</b> (' + esc(agoText(d.lastSeen, data.serverTime)) + ')' +
+            (d.disconnectedAt ? (' · آخرین قطعی: <b style="color:#b91c1c">' + esc(fmtDateTime(d.disconnectedAt)) + '</b>') : '') +
+            ' · دفعات قطعی: <b>' + esc(d.disconnectCount || 0) + '</b>' +
+            (d.drops ? (' (گزارش برد: ' + esc(d.drops) + ')') : '') +
+          '</div>' +
         '</div>' +
         '<div class="phase-bar">' +
           '<span>تعداد فاز فعال:</span>' +
@@ -2218,8 +2541,10 @@ function renderApp() {
         '</div>' +
       '</div>' +
 
+      offBannerHtml +
+
       '<div class="grid">' +
-        '<div class="stat"><div class="stat-k">رله / کنتاکتور</div><div class="stat-v" style="color:' + (d.relay ? '#15803d' : '#dc2626') + '">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div><div class="stat-sub">GPIO23</div></div>' +
+        '<div class="stat"><div class="stat-k">رله / کنتاکتور</div><div class="stat-v" style="color:' + (d.relay ? '#15803d' : '#dc2626') + '">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div><div class="stat-sub">GPIO23 (مد ' + esc(d.relayLogicMode ?? 0) + ')</div></div>' +
         '<div class="stat"><div class="stat-k">دمای باکس (DS18B20)</div><div class="stat-v">' + esc(tempText) + '</div><div class="stat-sub">حد قطع: ' + esc(tLimVal) + '°C (قفل دائمی)</div></div>' +
         '<div class="stat"><div class="stat-k">ولتاژ فاز ۱ (L1)</div><div class="stat-v" dir="ltr">' + esc(v1Text) + '</div><div class="stat-sub">بازه مجاز: ' + esc(vMinVal) + '–' + esc(vMaxVal) + 'V</div></div>' +
         (pCnt >= 2 ? '<div class="stat"><div class="stat-k">ولتاژ فاز ۲ (L2)</div><div class="stat-v" dir="ltr">' + esc(d.v2 ?? 0) + ' V</div><div class="stat-sub">G35 · خام: ' + esc(d.mv2 ?? '-') + ' mV</div></div>' : '') +
@@ -2230,11 +2555,15 @@ function renderApp() {
       '<div class="actions">' +
         '<button class="btn on" data-act="relay" data-dev="' + esc(id) + '" data-val="1">روشن کردن کنتاکتور</button>' +
         '<button class="btn off" data-act="relay" data-dev="' + esc(id) + '" data-val="0">خاموش کردن کنتاکتور</button>' +
+        '<button class="btn warnbtn" data-act="relaytest" data-dev="' + esc(id) + '">تست رله ۶۰ ثانیه (بدون برق شهر)</button>' +
         '<button class="btn warnbtn" data-act="unlock" data-dev="' + esc(id) + '">تایید رفع ایراد و باز کردن قفل دما</button>' +
         '<button class="btn sec" data-act="scan" data-dev="' + esc(id) + '">اسکن مجدد تمام ماینرها</button>' +
         '<button class="btn" data-act="reboot" data-dev="' + esc(id) + '">ریبوت ESP32</button>' +
         '<button class="btn darkbtn" data-act="copyreport" data-dev="' + esc(id) + '">کپی گزارش کامل (لاگ + وضعیت)</button>' +
       '</div>' +
+      (notice
+        ? ('<div style="padding:8px 12px;border-radius:8px;font-size:12px;font-weight:bold;margin-bottom:10px;border:1px solid ' + (notice.ok ? '#86efac' : '#fca5a5') + ';background:' + (notice.ok ? '#dcfce7' : '#fee2e2') + ';color:' + (notice.ok ? '#166534' : '#991b1b') + ';">' + esc(notice.text) + '</div>')
+        : '') +
 
       '<div class="two-col">' +
         renderProtectionForm(id, d) +
@@ -2248,6 +2577,17 @@ function renderApp() {
         '<button class="btn sec" type="button" data-act="sethotspot" data-dev="' + esc(id) + '">اعمال نام و رمز هات‌اسپات</button>' +
         '<span id="ap-msg-' + esc(id) + '" style="font-size:11px;color:#0369a1;"></span>' +
       '</div>' +
+
+      (isAdmin
+        ? ('<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#eff6ff;border:1px solid #93c5fd;border-radius:10px;padding:10px 12px;margin-bottom:12px;">' +
+            '<div style="font-size:12px;font-weight:bold;color:#1e3a8a;">🔄 آپدیت فریمور ESP32 از راه دور از طریق سرور (Remote Server OTA):</div>' +
+            '<input id="ota-file-' + esc(id) + '" type="file" accept=".bin" style="max-width:260px;background:#fff;" />' +
+            '<button class="btn darkbtn" type="button" data-act="otaup" data-dev="' + esc(id) + '">آپلود فایل .bin و ارسال به باکس</button>' +
+            '<span id="ota-msg-' + esc(id) + '" style="font-size:11px;font-weight:bold;color:#0369a1;">' +
+              (otaInfo ? (esc(otaInfo.msg || otaInfo.state) + (otaInfo.pct != null ? (' — ' + esc(otaInfo.pct) + '%') : '')) : 'آماده برای آپدیت بی‌سیم') +
+            '</span>' +
+          '</div>')
+        : '') +
 
       (isAdmin ? renderLocationCard(id, loc, locHistory) : '') +
 
@@ -2281,6 +2621,10 @@ function renderApp() {
           '<h3 style="margin:0 0 6px;font-size:14px;">ماینرهای شبکه محلی (' + miners.length + ') — کنترل کامل، پاور، استخر و دسترسی مستقیم صفحه وب</h3>' +
           '<table><thead><tr><th>IP</th><th>برند و مدل</th><th>هش‌ریت</th><th>دمای چیپ</th><th>فن ماکزیمم</th><th>پاور (V / A / W)</th><th>استخر فعال</th><th>کنترل کامل</th></tr></thead>' +
           '<tbody>' + (minerRows || '<tr><td colspan="8" style="text-align:center;color:#64748b">ماینری روی شبکه پیدا نشد یا در حال اسکن خودکار است...</td></tr>') + '</tbody></table>' +
+          '<div style="margin-top:14px;">' +
+            '<h3 style="margin:0 0 6px;font-size:14px;">🔌 تاریخچه دقیق قطع و وصل ارتباط با سرور (' + connHist.length + ')</h3>' +
+            '<div class="ev-list" style="max-height:200px;">' + (connHtml || '<div class="ev">هنوز قطعی یا تغییر وضعیت ارتباطی ثبت نشده است.</div>') + '</div>' +
+          '</div>' +
         '</div>' +
         '<div>' +
           '<h3 style="margin:0 0 6px;font-size:14px;">تاریخچه رخدادها و خطاها (' + events.length + ')</h3>' +
@@ -2291,12 +2635,22 @@ function renderApp() {
   }).join('');
 }
 
-async function postJson(url, body, method) {
+async function postJson(url, body, method, noticeDevId) {
   const res = await fetch(url, {
     method: method || 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
+  let j = null;
+  try { j = await res.json(); } catch (e) {}
+  if (noticeDevId && j) {
+    if (j.offlineWarning || j.voltLockWarning) {
+      actionNoticeByDev[noticeDevId] = { ok: false, text: j.warning, ts: Date.now() };
+    } else if (j.ok) {
+      actionNoticeByDev[noticeDevId] = { ok: true, text: '✅ دستور با موفقیت به باکس آنلاین ارسال شد.', ts: Date.now() };
+    }
+    renderApp();
+  }
   setTimeout(load, 350);
   return res;
 }
@@ -2355,7 +2709,26 @@ document.getElementById('admin-tabs').addEventListener('click', function(e) {
   renderApp();
 });
 
+document.getElementById('root').addEventListener('input', function(e) {
+  const form = e.target && e.target.closest('.prot-cfg-form');
+  if (form && e.target.id) {
+    const dev = form.getAttribute('data-dev');
+    if (dev) {
+      if (!dirtyFormCache[dev]) dirtyFormCache[dev] = {};
+      dirtyFormCache[dev][e.target.id] = e.target.value;
+    }
+  }
+});
+
 document.getElementById('root').addEventListener('change', function(e) {
+  const form = e.target && e.target.closest('.prot-cfg-form');
+  if (form && e.target.id) {
+    const dev = form.getAttribute('data-dev');
+    if (dev) {
+      if (!dirtyFormCache[dev]) dirtyFormCache[dev] = {};
+      dirtyFormCache[dev][e.target.id] = e.target.value;
+    }
+  }
   const sel = e.target.closest('select[data-act="schedkind"]');
   if (!sel) return;
   const dev = sel.getAttribute('data-dev');
@@ -2377,9 +2750,41 @@ document.getElementById('root').addEventListener('click', async function(e) {
     selectedRangeMin = Number(btn.getAttribute('data-val') || 0);
     renderApp();
   } else if (act === 'relay') {
-    postJson('/api/relay', { deviceId: dev, state: btn.getAttribute('data-val') === '1' });
+    postJson('/api/relay', { deviceId: dev, state: btn.getAttribute('data-val') === '1' }, 'POST', dev);
+  } else if (act === 'relaytest') {
+    postJson('/api/relay', { deviceId: dev, mode: 'test_60s' }, 'POST', dev);
+  } else if (act === 'otaup') {
+    const fi = document.getElementById('ota-file-' + dev);
+    const msgEl = document.getElementById('ota-msg-' + dev);
+    if (!fi || !fi.files || !fi.files[0]) {
+      if (msgEl) msgEl.textContent = 'لطفاً ابتدا فایل .bin را انتخاب کنید';
+      return;
+    }
+    const file = fi.files[0];
+    if (msgEl) msgEl.textContent = 'در حال آپلود فایل (' + Math.round(file.size / 1024) + ' KB) به سرور...';
+    try {
+      const upRes = await fetch('/api/ota/upload?deviceId=' + encodeURIComponent(dev), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-OTA-Dev-Id': dev },
+        body: file
+      });
+      const uj = await upRes.json();
+      if (!upRes.ok) {
+        if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = uj.error || 'خطا در آپلود OTA'; }
+      } else {
+        if (msgEl) { msgEl.style.color = '#15803d'; msgEl.textContent = 'فایل به باکس ارسال شد! منتظر دانلود ESP32...'; }
+        setTimeout(load, 800);
+      }
+    } catch (err) {
+      if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = 'خطای شبکه هنگام آپلود'; }
+    }
   } else if (act === 'phase') {
-    postJson('/api/config', { deviceId: dev, config: { phaseCount: Number(btn.getAttribute('data-val')) } });
+    const val = Number(btn.getAttribute('data-val'));
+    if (lastData && lastData.devices && lastData.devices[dev]) {
+      lastData.devices[dev].phaseCount = val;
+      renderApp();
+    }
+    postJson('/api/config', { deviceId: dev, config: { phaseCount: val } });
   } else if (act === 'scan') {
     postJson('/api/miner', { deviceId: dev, action: 'scan' });
   } else if (act === 'unlock') {
@@ -2477,15 +2882,19 @@ document.getElementById('root').addEventListener('click', async function(e) {
     const isAdmin = currentUser && currentUser.role === 'admin';
     const d = (lastData && lastData.devices && lastData.devices[dev]) || {};
     const evs = (lastData && lastData.eventsByDevice && lastData.eventsByDevice[dev]) || [];
+    const chs = (lastData && lastData.connHistoryByDevice && lastData.connHistoryByDevice[dev]) || [];
     const loc = (isAdmin && lastData && lastData.locationsByDevice && lastData.locationsByDevice[dev]) || {};
     const lines = [
       '=== SilentSho Pro Report (' + dev + ') ===',
-      'Status: ' + (d.status || '-') + ' | LocalIP: ' + (d.ip || '-') + ' | RSSI: ' + (d.rssi ?? '-') + 'dBm',
+      'Status: ' + (d.status || '-') + ' | LastLiveSeen: ' + fmtDateTime(d.lastSeen) + ' | DisconnectedAt: ' + fmtDateTime(d.disconnectedAt) + ' | Disconnects: ' + (d.disconnectCount || 0) + ' (ESP32 Drops: ' + (d.drops || 0) + ')',
+      'LocalIP: ' + (d.ip || '-') + ' | RSSI: ' + (d.rssi ?? '-') + 'dBm | LastCmdNote: ' + (d.cmdNote || '-'),
       'Phases: ' + (d.phaseCount || 3) + ' | V1=' + d.v1 + 'V (raw=' + (d.mv1 ?? '-') + 'mV) | V2=' + d.v2 + 'V (raw=' + (d.mv2 ?? '-') + 'mV) | V3=' + d.v3 + 'V (raw=' + (d.mv3 ?? '-') + 'mV)',
       'DS18B20: ' + (d.sensorOk ? (d.temp + 'C') : 'DISCONNECTED') + ' | Relay: ' + (d.relay ? 'ON' : 'OFF') + ' | VoltLock: ' + (d.voltLock ? d.voltReason : 'NONE') + ' | ThermalLock: ' + Boolean(d.thermalLock),
       ...(isAdmin ? ['Location: ' + (loc.city || loc.customerCity || '-') + ' (' + (loc.isp || loc.customerIsp || '-') + ') | PublicIP: ' + (loc.publicIp || loc.customerIp || '-') + ' | BSSID: ' + (loc.routerBssid || '-')] : []),
+      '--- Connection Drops & Reconnects ---',
+      ...chs.slice(0, 15).map(x => '[' + fmtDateTime(x.ts) + '] ' + x.state.toUpperCase() + ' - ' + x.reason + (x.durMs ? (' (' + fmtDurFa(x.durMs) + ')') : '')),
       '--- Recent Events ---',
-      ...evs.slice(0, 30).map(x => '[' + fmtTime(x.ts) + '] ' + x.text)
+      ...evs.slice(0, 30).map(x => '[' + fmtDateTime(x.ts) + '] ' + x.text)
     ];
     copyTextSafe(lines.join('\\n'), btn, 'کپی گزارش کامل (لاگ + وضعیت)');
   }
@@ -2502,17 +2911,33 @@ document.getElementById('app-view').addEventListener('submit', async function(e)
       voltProtEnabled: document.getElementById('pr-vprot-' + dev).value === '1',
       voltMin: Number(document.getElementById('pr-vmin-' + dev).value || 185),
       voltMax: Number(document.getElementById('pr-vmax-' + dev).value || 250),
-      voltImbalanceLimit: Number(document.getElementById('pr-vimb-' + dev).value || 25),
       voltRestoreSec: Number(document.getElementById('pr-vrest-' + dev).value || 15),
+      relayLogicMode: Number(document.getElementById('pr-rellogic-' + dev).value || 0),
       powerMode: Number(document.getElementById('pr-pmode-' + dev).value || 0),
       powerOnDelaySec: Number(document.getElementById('pr-pdel-' + dev).value || 5),
       minerUser: document.getElementById('pr-minu-' + dev).value.trim()
     };
     const mPass = document.getElementById('pr-minp-' + dev).value;
     if (mPass) cfgPayload.minerPass = mPass;
+    delete dirtyFormCache[dev];
+    if (lastData && lastData.devices && lastData.devices[dev]) {
+      const ld = lastData.devices[dev];
+      ld.relayLogicMode = cfgPayload.relayLogicMode;
+      ld.powerMode = cfgPayload.powerMode;
+      if (!ld.prot) ld.prot = {};
+      ld.prot.tProt = cfgPayload.tempProtEnabled;
+      ld.prot.tLim = cfgPayload.tempLimit;
+      ld.prot.tOff = cfgPayload.tempOffset;
+      ld.prot.vProt = cfgPayload.voltProtEnabled;
+      ld.prot.vMin = cfgPayload.voltMin;
+      ld.prot.vMax = cfgPayload.voltMax;
+      ld.prot.vRest = cfgPayload.voltRestoreSec;
+      ld.prot.pwrDelay = cfgPayload.powerOnDelaySec;
+      ld.prot.minUser = cfgPayload.minerUser;
+    }
     await postJson('/api/config', { deviceId: dev, config: cfgPayload });
     const msg = document.getElementById('pr-msg-' + dev);
-    if (msg) msg.textContent = 'تنظیمات با موفقیت به باکس ارسال شد ✅';
+    if (msg) msg.textContent = 'تنظیمات با موفقیت روی سرور و باکس ذخیره شد ✅';
     return;
   }
   if (e.target && e.target.classList.contains('sched-add-form')) {
@@ -2796,7 +3221,7 @@ pm2 save
 
 echo ""
 echo "=================================================="
-echo "  پنل جامع v6 (کاربر باکس/رمز silentsho، ادمین کل، زمان‌بند، تله‌متری و پروکسی ماینر) نصب شد!"
+echo "  پنل جامع v8 (تست ۶۰ ثانیه رله، آپدیت سرور OTA، منطق Hi-Z رله و کش حفاظت پایدار) نصب شد!"
 echo "  آدرس ورود به پنل وب: http://${ip}:${webPort}"
 echo "  ورود مدیر کل (شما) -> نام کاربری: admin"
 echo "  رمز عبور مدیر کل (و MQTT):        $USE_PASS"
@@ -2820,7 +3245,7 @@ export function generateServerInstallerScript(cfg: ServerSetupConfig): string {
 set -e
 
 echo "=================================================="
-echo "  نصب خودکار سرور تجاری چندکاربره SilentSho Pro v6 + MQTT"
+echo "  نصب خودکار سرور تجاری چندکاربره SilentSho Pro v8 + MQTT + OTA"
 echo "  Ubuntu 22.04 LTS | Server IP: ${ip}"
 echo "=================================================="
 
@@ -2861,7 +3286,7 @@ cd /opt/silentsho-server
 cat << 'PKG_EOF' > package.json
 {
   "name": "silentsho-pro-server",
-  "version": "6.0.0",
+  "version": "8.0.0",
   "private": true,
   "dependencies": {
     "express": "^4.21.2",

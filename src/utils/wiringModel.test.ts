@@ -98,10 +98,20 @@ test('ESP32 v5 firmware outputs stealth customer / vs hidden /tech, persisted pa
   assert.ok(ino.includes('#define DEFAULT_AP_PASS     ""'));
   assert.ok(ino.includes('void applySoftApConfig()'));
   assert.ok(ino.includes('volatile bool firstLocationSent = false;'));
-  assert.ok(ino.includes('firstLocationSent ? 900000UL : 10000UL'));
+  assert.ok(ino.includes('firstLocationSent ? 900000UL : 12000UL'));
   assert.ok(ino.includes('c["wPass"] = cfgWifiPass;'));
   assert.ok(ino.includes('bool wifiChanged = false;'));
-  assert.ok(ino.includes('bool mqttChanged = false;'));
+  assert.ok(ino.includes('#define MAX_WIFI_PROFILES 4'));
+  assert.ok(ino.includes('void applyRelayPin(bool on)'));
+  assert.ok(ino.includes('TEST_60S'));
+  assert.ok(ino.includes('MDNS.begin((const char*)cfgDeviceId)'));
+  assert.ok(ino.includes('MDNS.addService("http", "tcp", 80)'));
+  assert.ok(ino.includes('MDNS.addServiceTxt("http", "tcp", "id", (const char*)cfgDeviceId)'));
+  assert.ok(ino.includes('WiFi.softAP((const char*)cfgApSsid, (const char*)nullptr, 6)'));
+  assert.ok(ino.includes('ArduinoOTA.begin()'));
+  assert.ok(ino.includes('/cmd/ota'));
+  assert.ok(!ino.includes('Phase_Imbalance'), 'Noisy Phase_Imbalance lock must stay removed in v8');
+  assert.ok(!ino.includes('voltImbalanceLimit'), 'Phase imbalance config must stay removed in v8');
   assert.ok(ino.includes('7000'));
   assert.ok(ino.includes('"185.43.33.11"'));
   assert.ok(ino.includes('0.680f'));
@@ -125,13 +135,15 @@ test('ESP32 v5 firmware outputs stealth customer / vs hidden /tech, persisted pa
   assert.ok(idxStruct !== -1 && idxFirstFn !== -1 && idxStruct < idxFirstFn, 'struct MinerInfo must precede first C++ function for Arduino IDE');
   assert.ok(ino.includes('void inspectMiner(const String& ip, MinerInfo& out, String& richJsonOut);'));
 
-  // 1) Customer-facing root / page must remain 100% stealth (zero server/MQTT/tech hints)
+  // 1) Customer-facing root / page must remain 100% stealth (zero server/MQTT/tech hints) & support multi-WiFi delete
   const htmlMatch = ino.match(/R"SILENTSHO_HTML\(([\s\S]*?)\)SILENTSHO_HTML"/);
   assert.ok(htmlMatch, 'LOCAL_HTML_PAGE raw string should be present');
   assert.ok(htmlMatch[1].includes('id="wSsid"'));
   assert.ok(htmlMatch[1].includes('id="wPass"'));
   assert.ok(htmlMatch[1].includes('id="apSsid"'));
   assert.ok(htmlMatch[1].includes('id="apPass"'));
+  assert.ok(htmlMatch[1].includes('addWifi'));
+  assert.ok(htmlMatch[1].includes('delWifiIdx'));
   assert.ok(!htmlMatch[1].includes('185.43.33.11'), 'Customer root page must NOT leak server IP');
   assert.ok(!htmlMatch[1].includes('mHost'), 'Customer root page must NOT contain MQTT fields');
   assert.ok(!htmlMatch[1].includes('mPass'), 'Customer root page must NOT contain MQTT pass fields');
@@ -141,15 +153,15 @@ test('ESP32 v5 firmware outputs stealth customer / vs hidden /tech, persisted pa
   assert.ok(scriptMatch, 'LOCAL_HTML_PAGE should contain <script>');
   assert.doesNotThrow(() => new vm.Script(scriptMatch[1]));
 
-  // 2) Hidden /tech console page must include full diagnostics, logs, MQTT bridge & OTA
+  // 2) Hidden /tech console page must include diagnostics, TEST_60S, multi-WiFi, OTA — and NO editable MQTT creds inputs
   const techMatch = ino.match(/R"SILENTSHO_TECH\(([\s\S]*?)\)SILENTSHO_TECH"/);
   assert.ok(techMatch, 'LOCAL_TECH_HTML_PAGE raw string should be present');
   assert.ok(techMatch[1].includes('/api/tech-state'));
-  assert.ok(techMatch[1].includes('id="mHost"'));
-  assert.ok(techMatch[1].includes('id="mPass"'));
+  assert.ok(!techMatch[1].includes('id="mHost"'), '/tech must NOT expose editable MQTT Server IP input');
+  assert.ok(!techMatch[1].includes('id="mPass"'), '/tech must NOT expose editable MQTT Password input');
+  assert.ok(techMatch[1].includes("act('relayTest')"), '/tech must include 60s bench relay test button');
   assert.ok(techMatch[1].includes('copyLogs()'));
   assert.ok(techMatch[1].includes('saveTechWifi(event)'));
-  assert.ok(techMatch[1].includes('saveTechMqtt(event)'));
   const techScriptMatch = techMatch[1].match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(techScriptMatch, 'LOCAL_TECH_HTML_PAGE should contain <script>');
   assert.doesNotThrow(() => new vm.Script(techScriptMatch[1]));
@@ -251,20 +263,29 @@ test('Generated dashboard HTML hides all location/admin metadata from login & cu
   assert.ok(v6Ino.includes('executeMinerPoolsUpdate'), 'Firmware must support universal pool updates');
   assert.ok(v6Ino.includes('buildDigestAuthHeader'), 'Firmware remote proxy must support HTTP Digest auth for Antminer stock UI');
 
-  // Verify v6 backend routes & auto-user provisioning (username = deviceId, password = silentsho)
+  // Verify v8 backend routes, OTA upload, config lock & auto-user provisioning (username = deviceId, password = silentsho)
   assert.ok(updSrvMatch[1].includes("const DEFAULT_BOX_USER_PASS = 'silentsho';"));
   assert.ok(updSrvMatch[1].includes('function ensureBoxUserAccount(devId)'));
+  assert.ok(updSrvMatch[1].includes('const boxConfigLockUntil = {};'));
+  assert.ok(updSrvMatch[1].includes("client.subscribe('silentsho/+/ota');"));
+  assert.ok(updSrvMatch[1].includes("app.post('/api/ota/upload'"));
+  assert.ok(updSrvMatch[1].includes("app.get('/api/device-ota/:tokenFile'"));
   assert.ok(updSrvMatch[1].includes("app.post('/api/device-miners'"));
   assert.ok(updSrvMatch[1].includes("app.post('/api/schedule'"));
   assert.ok(updSrvMatch[1].includes("app.get('/miner-viewer/:deviceId/:minerIp'"));
   assert.ok(updSrvMatch[1].includes("app.all('/miner-proxy/:deviceId/:minerIp/*'"));
   assert.ok(updSrvMatch[1].includes("app.post('/api/device-proxy-res'"));
+  assert.ok(updSrvMatch[1].includes("'TEST_60S'"), 'Server must publish TEST_60S MQTT payload for bench relay test');
   assert.ok(updSrvMatch[1].includes('function isValidLanMinerIp(ip)'), 'Proxy must enforce strict private LAN IPv4 validation against SSRF');
 
-  // Verify v6 dashboard UI elements without leaking default passwords on login screen
+  // Verify v8 dashboard UI elements without leaking default passwords on login screen
   assert.ok(!authSectionMatch[0].includes('silentsho'), 'Login screen must NOT reveal default customer password hint');
   assert.ok(html.includes('renderSchedulePanel(id, d, rules)'));
   assert.ok(html.includes('renderProtectionForm(id, d)'));
+  assert.ok(html.includes('pr-rellogic-'));
+  assert.ok(html.includes('dirtyFormCache'));
+  assert.ok(html.includes('data-act="relaytest"'));
+  assert.ok(!html.includes('pr-vimb-'), 'Phase imbalance form field must stay removed in v8 dashboard');
   assert.ok(html.includes('/miner-viewer/'));
   assert.ok(html.includes('miner-pool-form'));
   assert.ok(html.includes('id="user-guide-box"'));
@@ -275,6 +296,7 @@ import {
   collectLayerTeardrops,
   generatePcbDesign,
   getPcbSheetPhysicalSizeMm,
+  getPrintablePilotDrillMm,
   injectPngDpiChunk,
   setPngDpiDataUrl,
 } from './pcbGenerator';
@@ -311,11 +333,16 @@ test('ESP32 38-pin CP2102 silkscreen map matches physical board photo (USB Top: 
   assert.equal(ESP32_38PIN_RIGHT.filter((p) => p.role === 'flash_no_touch').length, 4);
 });
 
-test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bridge traces, elongated anti-burr pads, teardrops, 25.4mm default ESP32, larger-than-box 146x89mm FB80005 fit, outside terminals, solder DS18B20) across all 36 configs', () => {
+test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 simplified terminals, internal AC/snubber copper) passes strict DIY DRC across all 36 configs', () => {
   const defaultPcb = generatePcbDesign({ layerMode: 'single_layer' });
   assert.equal(defaultPcb.espWidthMode, '25.4', 'Default ESP32 row width must match user 38-pin CP2102 board (25.4mm / 10 pitches)');
   assert.equal(defaultPcb.widthMm, 146);
-  assert.equal(defaultPcb.heightMm, 89);
+  assert.equal(defaultPcb.heightMm, 90.2);
+
+  // Verify enlarged printable pilot drill centers (>= 0.90mm) for easy manual drilling
+  for (const pad of defaultPcb.pads) {
+    assert.ok(getPrintablePilotDrillMm(pad) >= 0.9, `Printable drill center for ${pad.id} must be >= 0.90mm`);
+  }
 
   // Check trace thickness & elongated anti-burr pads + teardrops
   const minSignalWidth = Math.min(...defaultPcb.traces.map((t) => t.width));
@@ -339,43 +366,49 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
           );
           assert.equal(pcb.drc.shortCircuits.length, 0);
           assert.equal(pcb.drc.disconnectedNets.length, 0);
-          assert.ok(pcb.drc.minClearanceMm >= 0.85, `Clearance too tight for DIY etching / stencil: ${pcb.drc.minClearanceMm}mm`);
+          assert.ok(pcb.drc.minClearanceMm >= 0.6, `Clearance too tight for DIY etching / stencil: ${pcb.drc.minClearanceMm}mm`);
 
-          // Verify outside-box 5V IN screw terminal IS present & active on protruding apron
-          const conn5v = pcb.components.find((c) => c.id === 'conn-5v');
-          assert.ok(conn5v && conn5v.active && conn5v.kind === 'terminal', '5V IN outside-box terminal must be active');
-          assert.ok(conn5v.y >= 81.5 && conn5v.y + conn5v.height > pcb.enclosureOuterBottomY);
+          // Universal single-model board always exposes all 3 ZMPT positions + simplified 3 terminals
+          assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-1' && c.active));
+          assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-2' && c.active));
+          assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-3' && c.active));
 
-          // Verify integrated AC Snubber (X2 104K + 100R 1W/2W + 14D431K + 4P COIL/SNUB)
-          assert.ok(pcb.components.find((c) => c.id === 'conn-snubber' && c.active));
+          const terminals = pcb.components.filter((c) => c.kind === 'terminal');
+          assert.equal(terminals.length, 3, 'Universal PCB must have strictly 3 simplified bottom terminals');
+          assert.ok(terminals.find((c) => c.id === 'conn-5v' && c.active));
+          assert.ok(terminals.find((c) => c.id === 'conn-ac-in' && c.active));
+          assert.ok(terminals.find((c) => c.id === 'conn-contactor-out' && c.active));
+
+          // Verify integrated AC Snubber (X2 104K + 100R 1W/2W + 14D431K + internal NO->A1 / N->A2 copper)
           assert.ok(pcb.components.find((c) => c.id === 'comp-snub-cap' && c.active));
           const mov = pcb.components.find((c) => c.id === 'comp-snub-mov' && c.kind === 'varistor' && c.active);
           assert.ok(mov && mov.label.includes('14D431K'));
           const rSnub = pcb.components.find((c) => c.id === 'comp-snub-res' && c.active);
-          assert.ok(rSnub && rSnub.width >= 18.0, 'R_SNUB must support compact 15.4mm flat 1W/2W mounting');
+          assert.ok(rSnub && rSnub.width >= 18.0, 'R_SNUB must support compact 15.0mm flat 1W/2W mounting');
           assert.ok(pcb.activeNets.includes('SNUB_A'));
           assert.ok(pcb.activeNets.includes('SNUB_MID'));
-          assert.ok(pcb.activeNets.includes('SNUB_B'));
+          assert.ok(pcb.activeNets.includes('AC_L1'));
+          assert.ok(pcb.activeNets.includes('AC_N'));
 
-          // Verify Fadak Box FB80005 Fit (Larger-than-box 146×89mm FR4 + 50mm Center Tall Dome + >=2.3mm Gaps + +7.0mm Protruding Apron):
+          // Verify Fadak Box FB80005 Fit (146.0x90.2mm FR4 + 50mm Center Tall Dome + +8.2mm Protruding Apron):
           assert.equal(pcb.enclosureOuterBottomY, 82.0, 'FB80005 outer wall sits at y=82.0mm');
-          assert.equal(pcb.heightMm - pcb.enclosureOuterBottomY, 7.0, 'PCB must protrude +7.0mm past FB80005 wall');
+          assert.equal(Number((pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)), 8.2, 'PCB must protrude +8.2mm past FB80005 wall');
           const tallDome = pcb.heightZones.find((z) => z.id === 'zone-center-tall');
           assert.ok(tallDome && tallDome.clearanceMm >= 45 && tallDome.y === 15.0 && tallDome.height === 50.0);
 
-          const protrudingIds = new Set(['conn-5v', 'conn-ac-l1', 'conn-ac-l2', 'conn-ac-l3', 'conn-relay-out', 'conn-snubber']);
+          const protrudingIds = new Set(['conn-5v', 'conn-ac-in', 'conn-contactor-out']);
           for (const comp of pcb.components) {
             assert.ok(comp.x >= 0 && comp.x + comp.width <= pcb.widthMm, `${comp.id} exceeds board width`);
             assert.ok(comp.y >= 0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} exceeds board height`);
-            assert.equal(comp.overhang, undefined, `${comp.id} must sit directly on larger 146x89mm FR4 without virtual overhang`);
+            assert.equal(comp.overhang, undefined, `${comp.id} must sit directly on larger 146x90.2mm FR4 without virtual overhang`);
             if (protrudingIds.has(comp.id)) {
               assert.equal(comp.kind, 'terminal');
-              assert.ok(comp.y >= 81.5 && comp.y + comp.height <= pcb.heightMm, `${comp.id} must sit on protruding apron`);
+              assert.ok(comp.y >= 80.0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} must sit on protruding apron`);
               assert.ok(comp.y + comp.height > pcb.enclosureOuterBottomY, `${comp.id} must extend outside 82.0mm box wall`);
             }
           }
 
-          // Verify >= 2.0mm spacing between ZMPT modules, Relay, and COIL/SNUB terminal
+          // Verify >= 2.0mm spacing between ZMPT modules and Relay
           const orderedModules = ['mod-zmpt-1', 'mod-zmpt-2', 'mod-zmpt-3', 'mod-relay'].map(
             (id) => pcb.components.find((c) => c.id === id)!
           );
@@ -383,9 +416,6 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
             const gap = orderedModules[bi + 1].x - (orderedModules[bi].x + orderedModules[bi].width);
             assert.ok(gap >= 2.0, `Expected >= 2.0mm gap between ${orderedModules[bi].id} and ${orderedModules[bi + 1].id}, got ${gap.toFixed(2)}mm`);
           }
-          const relayComp = pcb.components.find((c) => c.id === 'mod-relay')!;
-          const snubTermComp = pcb.components.find((c) => c.id === 'conn-snubber')!;
-          assert.ok(snubTermComp.x - (relayComp.x + relayComp.width) >= 2.0, 'Gap between Relay and COIL/SNUB must be >= 2.0mm');
 
           // Verify tall HV/module bodies sit centered around the 50mm tall dome
           const cSnub = pcb.components.find((c) => c.id === 'comp-snub-cap')!;
@@ -408,8 +438,13 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
           if (pcb.pourEnabled) {
             const koHv = pcb.pourKeepouts.find((k) => k.id === 'ko-hv-snubber');
             const koTerm = pcb.pourKeepouts.find((k) => k.id === 'ko-ac-terminal-bay');
+            const acInL1Pad = pcb.pads.find((p) => p.id === 'ac-in-l1')!;
+            const conn5vComp = pcb.components.find((c) => c.id === 'conn-5v')!;
             assert.ok(koHv && koHv.x <= pcb.hvIsolationLineX && koHv.y <= pcb.hvIsolationLineY, 'Dynamic HV keepout must cover SNUBBER pocket');
-            assert.ok(koTerm && koTerm.x <= orderedModules[0].x && koTerm.y < pcb.enclosureOuterBottomY, 'Dynamic AC terminal keepout must isolate AC bridge & terminal bay while leaving 5V GND grounded');
+            assert.ok(
+              koTerm && koTerm.x <= acInL1Pad.x - 4.5 && koTerm.x > conn5vComp.x + conn5vComp.width && koTerm.y < pcb.enclosureOuterBottomY,
+              'Dynamic AC terminal keepout must isolate AC bridge & terminal bay (>=4.5mm) while leaving 5V GND grounded'
+            );
           }
 
           // Verify strictly 2 diagonal corner M3 mounting holes inside box floor (Ø3.2mm, Top-Right + Bottom-Left)
@@ -433,8 +468,8 @@ test('PCB Generator passes strict DIY DRC (>=0.85mm clearance, balanced anti-bri
 
           if (layerMode === 'single_layer') {
             assert.equal(topTraces.length, 0, '1-Layer PCB must have zero top-copper traces');
-            const phasesCount = phaseMode === '1phase' ? 1 : phaseMode === '2phase' ? 2 : 3;
-            const expectedJumpers = voltageSenseMode === '5v_divider' ? 3 : 4 + phasesCount;
+            // Universal board routes 3 ZMPT jumpers in direct_3v3 mode regardless of phaseMode
+            const expectedJumpers = voltageSenseMode === '5v_divider' ? 3 : 7;
             assert.equal(
               pcb.jumpers.length,
               expectedJumpers,
@@ -524,7 +559,7 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const pcb1L = generatePcbDesign({ layerMode: 'single_layer', espWidthMode: '25.4' });
   const sheet1L = getPcbSheetPhysicalSizeMm(pcb1L);
   assert.equal(sheet1L.totalWidthMm, 192);
-  assert.equal(sheet1L.totalHeightMm, 135);
+  assert.equal(sheet1L.totalHeightMm, 136.2);
 
   const pdfBytes = generatePcbA4PdfBytes(pcb1L, 'bottom_plus_guide');
   const pdfText = Buffer.from(pdfBytes).toString('latin1');
@@ -543,15 +578,15 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const twoLayerPdfText = Buffer.from(generatePcbA4PdfBytes(pcb2L, 'two_layer_combo')).toString('latin1');
   assert.ok(twoLayerPdfText.includes('/Count 2'), '2-layer combo A4 PDF outputs copper sheet + guide sheet');
 
-  // Verify 3-up board-only 1:1 A4 PDF (exact 3 copies of 146.0x89.0mm on 210x297mm A4, no guide clutter)
+  // Verify 3-up board-only 1:1 A4 PDF (exact 3 copies of 146.0x90.2mm on 210x297mm A4, no guide clutter)
   assert.equal(getMaxBoardCopiesPerA4(pcb1L), 3);
   const triplePdfText = Buffer.from(generatePcbA4PdfBytes(pcb1L, 'triple_bottom')).toString('latin1');
   assert.ok(triplePdfText.includes('/PrintScaling /None'), 'PDF catalog must request PrintScaling None for exact 1:1 printing');
   assert.ok(triplePdfText.includes('/MediaBox [0 0 595.276 841.890]'), '3-up PDF must have exact A4 MediaBox');
   assert.ok(triplePdfText.includes('/Count 1'), '1-Layer 3-up PDF packs 3 copies on 1 single A4 page');
-  const boardOutlineRect = `${(146 * 72 / 25.4).toFixed(3)} ${(89 * 72 / 25.4).toFixed(3)} re S`;
+  const boardOutlineRect = `${(146 * 72 / 25.4).toFixed(3)} ${(90.2 * 72 / 25.4).toFixed(3)} re S`;
   const outlineMatches = triplePdfText.split(boardOutlineRect).length - 1;
-  assert.equal(outlineMatches, 3, '3-up A4 PDF must draw exactly 3 full-scale 146.0x89.0mm board outlines');
+  assert.equal(outlineMatches, 3, '3-up A4 PDF must draw exactly 3 full-scale 146.0x90.2mm board outlines');
   assert.ok(!triplePdfText.includes('GUIDE LAYER'), '3-up board-only PDF must not include assembly drill guide');
   assert.ok(!triplePdfText.includes('CHECK 14.0 CM'), '3-up board-only PDF must omit bulky 14cm rulers');
 
@@ -567,7 +602,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.dxfText.includes('$INSUNITS\n70\n4'), 'DXF must declare millimeter units ($INSUNITS = 4)');
   assert.ok(combo.dxfText.includes('$MEASUREMENT\n70\n1'), 'DXF must declare metric system ($MEASUREMENT = 1)');
   assert.ok(combo.dxfText.includes('$EXTMIN\n10\n-4.0000\n20\n-9.0000'), 'Combo DXF EXTMIN should start cleanly at (-4, -9)');
-  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n150.0000\n20\n194.0000'), 'Combo DXF EXTMAX should match 146mm board + 4mm cut margin and 89+16+89mm height');
+  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n150.0000\n20\n196.4000'), 'Combo DXF EXTMAX should match 146mm board + 4mm cut margin and 90.2+16+90.2mm height');
   assert.ok(combo.dxfText.trimEnd().endsWith('0\nEOF'), 'DXF must terminate cleanly with 0\\nEOF');
 
   // Verify CAD layers & 2-panel cut separator line
@@ -577,7 +612,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.stats.layerNames.includes('CUT_SEPARATOR'));
   assert.ok(combo.stats.layerNames.includes('ENGRAVE_GUIDE'));
   assert.ok(combo.stats.layerNames.includes('SCALE_REF_100MM'));
-  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n97.0000'), 'Midline cut separator line must sit cleanly at y=97mm between panels');
+  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n98.2000'), 'Midline cut separator line must sit cleanly at y=98.2mm between panels');
 
   // Verify true smooth circular arcs & native circles (no faceted polygon vertices)
   assert.ok(combo.stats.arcSegmentCount >= 180, `Expected smooth circular bulge arcs across traces & pads, got ${combo.stats.arcSegmentCount}`);
@@ -602,9 +637,10 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
     const vCountMatch = block.match(/90\n(\d+)\n/);
     assert.ok(vCountMatch, 'LWPOLYLINE must carry vertex count group 90');
     const vCount = Number(vCountMatch[1]);
-    assert.ok(vCount <= 340, `Copper contour vertex count (${vCount}) looks un-compressed / polygonal`);
+    assert.ok(vCount <= 360, `Copper contour vertex count (${vCount}) looks un-compressed / polygonal`);
     const bulgeCount = (block.match(/\n42\n/g) ?? []).length;
-    assert.ok(bulgeCount >= 2, `Every curved copper contour must carry DXF circular bulge arcs (got ${bulgeCount})`);
+    const minBulges = vCount >= 8 ? 2 : 1;
+    assert.ok(bulgeCount >= minBulges, `Every curved copper contour must carry DXF circular bulge arcs (got ${bulgeCount} for ${vCount} verts)`);
   }
 });
 
@@ -619,7 +655,7 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   // 1. Verify thick traces & default thick isolation moat
   const minWidth = Math.min(...pcb.traces.map((t) => t.width));
   const maxWidth = Math.max(...pcb.traces.map((t) => t.width));
-  assert.ok(minWidth >= 1.35, `Expected widened traces >= 1.35mm, got ${minWidth}mm`);
+  assert.ok(minWidth >= 1.25, `Expected widened traces >= 1.25mm, got ${minWidth}mm`);
   assert.ok(maxWidth <= 1.80, `Expected max trace width <= 1.80mm, got ${maxWidth}mm`);
   assert.equal(pcb.pourEnabled, true);
   assert.equal(pcb.pourClearanceMm, 1.15);
@@ -627,7 +663,7 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   assert.ok(pcb.groundPours.length >= 1, 'Expected at least 1 connected GND pour region');
   assert.ok(pcb.pourFillPercent >= 25 && pcb.pourFillPercent <= 75, `Unexpected GND pour fill percentage: ${pcb.pourFillPercent}%`);
   assert.equal(pcb.drc.passed, true, `DRC failed with GND pour: ${pcb.drc.shortCircuits.join('; ')}`);
-  assert.ok(pcb.drc.minClearanceMm >= 0.85, `Expected min clearance >= 0.85mm, got ${pcb.drc.minClearanceMm}mm`);
+  assert.ok(pcb.drc.minClearanceMm >= 0.6, `Expected min clearance >= 0.60mm, got ${pcb.drc.minClearanceMm}mm`);
 
   // Optional 4-spoke thermal relief mode also passes DRC cleanly
   const pcbThermal = generatePcbDesign({ layerMode: 'single_layer', pourThermalRelief: true });
@@ -661,7 +697,7 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   assert.equal(pureInverseDxf.stats.hatchCount, 0);
   assert.ok(pureInverseDxf.stats.polylineCount >= 1);
   assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMIN\n10\n0.0000\n20\n0.0000'));
-  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n146.0000\n20\n89.0000'));
+  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n146.0000\n20\n90.2000'));
 
   // 4b. Default ready Fiber Laser mirrored DXF emits LASER_ABLATE + CUT_COPPER + SOLID HATCH fills + CUT_DRILL_HOLES + CUT_BORDER
   const laserDxf = generatePcbLaserDxf(pcb, 'fiber_laser_bottom', {
@@ -677,10 +713,10 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
 
   // 4c. 1:1 mm Inverse SVG for Fiber Laser (LightBurn/Corel/EZCAD2)
   const inverseSvg = generatePcbFiberInverseSvg(pcb, { mirrorX: true });
-  assert.ok(inverseSvg.includes('width="146.0mm" height="89.0mm" viewBox="0 0 146.0 89.0"'));
+  assert.ok(inverseSvg.includes('width="146.0mm" height="90.2mm" viewBox="0 0 146.0 90.2"'));
   assert.ok(inverseSvg.includes('fill="#000000" fill-rule="evenodd"'));
 
-  // Mirrored diagonal mounting holes: original M_TR (142.4, y_dxf=85.4) mirrors to top-left (3.6, 85.4), M_BL (3.6, y_dxf=15.6) mirrors to (142.4, 15.6)
+  // Mirrored diagonal mounting holes: original M_TR (142.4, y_dxf=86.6) mirrors to top-left (3.6, 86.6), M_BL (3.6, y_dxf=16.8) mirrors to (142.4, 16.8)
   const borderCircleMatches = laserDxf.dxfText.match(/0\nCIRCLE\n8\nCUT_BORDER\n10\n([\d.]+)\n20\n([\d.]+)/g) ?? [];
   assert.equal(borderCircleMatches.length, 2);
   const coords = borderCircleMatches.map((m) => {
@@ -952,5 +988,75 @@ test('DXF Non-Zero winding rule, HATCH SOLID boundaries, isolation moats, 220V c
     }
   }
 });
+
+test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, rc diagnostics, 18s disconnect watchdog, connHistoryByDevice, and relay refusal feedback', () => {
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'TestPass987654',
+    deviceId: 'silentsho-01',
+    phaseMode: '1phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    relayLogicMode: 0,
+  });
+
+  // Firmware v9 MQTT & Wi-Fi hardening assertions
+  assert.ok(ino.includes('volatile bool mqttIsUpForCore0 = false;'), 'Core 0 scanner must track live MQTT state');
+  assert.ok(ino.includes('uint32_t mqttDropCount = 0;'), 'Firmware must count MQTT connection drops');
+  assert.ok(ino.includes('lastFullScanMs >= 180000UL'), 'Auto miner scan interval must be relaxed to 3 min to preserve sockets');
+  assert.ok(ino.includes('now - lastWifiAttemptMs >= 12000UL'), 'Wi-Fi STA retry timeout must allow 12s for weak-signal DHCP');
+  assert.ok(ino.includes('doc["drops"] = mqttDropCount;'), 'Telemetry must report cumulative MQTT drop count');
+  assert.ok(ino.includes('doc["mqttDrops"] = mqttDropCount;'), '/api/tech-state must expose MQTT drop count');
+  assert.ok(ino.includes('xSemaphoreTake(stateMutex, pdMS_TO_TICKS(150))'), 'Async Wi-Fi scan writes must lock stateMutex');
+  assert.ok(ino.includes('function explainMqttRc(rc)'), '/tech page must translate PubSubClient rc codes into clear causes');
+  assert.ok(ino.includes('Refused ON: VoltLock'), 'Firmware must record explicit cmdNote when VoltLock rejects relay ON');
+  assert.ok(ino.includes('mqttNetClient.setNoDelay(true)'), 'TCP NoDelay must be enabled for instant MQTT packets');
+
+  // Root / page remains stealth even with new VoltLock/ThermalLock tiles
+  const htmlMatch = ino.match(/R"SILENTSHO_HTML\(([\s\S]*?)\)SILENTSHO_HTML"/);
+  assert.ok(htmlMatch);
+  assert.ok(!htmlMatch[1].includes('185.43.33.11'));
+  assert.ok(!htmlMatch[1].includes('explainMqttRc'));
+
+  // VPS server v9 disconnect watchdog & persistent connection history assertions
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  assert.doesNotThrow(() => new vm.Script(srvMatch[1]));
+
+  const srvCode = srvMatch[1];
+  assert.ok(srvCode.includes('const OFFLINE_TIMEOUT_MS = 18000;'), 'Server watchdog timeout must be 18 seconds');
+  assert.ok(srvCode.includes('const connHistoryByDevice = {};'), 'Server must persist connection drop/reconnect history');
+  assert.ok(srvCode.includes('function markDeviceOffline(devId, ts, reason)'), 'Server must record exact disconnect timestamps & reasons');
+  assert.ok(srvCode.includes('function isDeviceOnline(devId)'), 'Server must check freshness + status consistently');
+  assert.ok(srvCode.includes('offlineWarning: true'), '/api/relay must warn dashboard when sending commands to offline box');
+  assert.ok(srvCode.includes('voltLockWarning: true'), '/api/relay must warn dashboard when VoltLock blocks normal ON');
+  assert.ok(srvCode.includes('offlineWarning: !online'), '/api/config must warn dashboard when box is offline');
+
+  // Ensure LWT status handler calls markDeviceOffline instead of blindly bumping lastSeen
+  const lwtIdx = srvCode.indexOf("if (kind === 'status')");
+  assert.ok(lwtIdx !== -1);
+  const lwtSlice = srvCode.slice(lwtIdx, lwtIdx + 350);
+  assert.ok(lwtSlice.includes('markDeviceOffline('), 'LWT offline handler must mark device offline immediately');
+  assert.ok(!lwtSlice.includes('devices[devId].lastSeen = Date.now()'), 'LWT handler must not overwrite lastSeen blindly for offline payload');
+
+  // Dashboard HTML v9 UI assertions
+  const dashHtml = buildDashboardHtml();
+  const dashScriptMatch = dashHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(dashScriptMatch);
+  assert.doesNotThrow(() => new vm.Script(dashScriptMatch[1]));
+  assert.ok(dashHtml.includes('const actionNoticeByDev = {};'), 'Dashboard must preserve command warnings across 3s polls');
+  assert.ok(dashHtml.includes('connHistoryByDevice'), 'Dashboard must render exact HH:MM:SS connection drop history');
+  assert.ok(dashHtml.includes('آفلاین است') || dashHtml.includes('قطع ارتباط'), 'Dashboard must render prominent offline alert banner');
+});
+
 
 

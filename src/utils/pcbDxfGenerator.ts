@@ -979,7 +979,7 @@ function serializeDxf(primitives: DxfPrimitive[]): string {
     minX = 0;
     minY = 0;
     maxX = 146;
-    maxY = 89;
+    maxY = 90.2;
   }
 
   const usedLayerSet = new Set(primitives.map((p) => p.layer));

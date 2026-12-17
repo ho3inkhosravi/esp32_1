@@ -1,6 +1,8 @@
 import {
   collectLayerTeardrops,
   CopperLayer,
+  getPrintableAlignmentDrillMm,
+  getPrintablePilotDrillMm,
   PcbDesign,
   PcbPad,
 } from './pcbGenerator';
@@ -298,7 +300,7 @@ function appendBoardSlotCommands(
     // 1. Component boxes + clean non-overlapping labels
     design.components.forEach((comp) => {
       if (!comp.active) return;
-      const isHv = comp.kind === 'varistor' || comp.id.includes('snub') || comp.id.startsWith('conn-ac-') || comp.id === 'conn-relay-out';
+      const isHv = comp.kind === 'varistor' || comp.id.includes('snub') || comp.id === 'conn-ac-in' || comp.id === 'conn-contactor-out' || comp.id.startsWith('conn-ac-') || comp.id === 'conn-relay-out';
       lines.push(
         isHv ? '0.62 0.08 0.22 RG' : '0.15 0.2 0.28 RG',
         `${fmt(0.36 * PT_PER_MM)} w`,
@@ -360,8 +362,8 @@ function appendBoardSlotCommands(
         lblY = midY;
         lblAlign = 'left';
       } else if (jmp.id === 'J_REL') {
-        lblX = midX;
-        lblY = jmp.y1 - 1.3;
+        lblX = midX + 2.5;
+        lblY = midY - 1.2;
         lblAlign = 'center';
       } else if (jmp.id === 'J_3V3_Z') {
         lblX = midX - 2.0;
@@ -462,7 +464,7 @@ function appendBoardSlotCommands(
     const wPt = pad.diameter * PT_PER_MM;
     const hPt = (pad.height ?? pad.diameter) * PT_PER_MM;
     lines.push('0 0 0 rg', pdfStadiumPath(cx, cy, wPt, hPt, pad.shape), 'f');
-    lines.push('1 1 1 rg', pdfCirclePath(cx, cy, (Math.min(pad.drill, 0.58) / 2) * PT_PER_MM), 'f');
+    lines.push('1 1 1 rg', pdfCirclePath(cx, cy, (getPrintablePilotDrillMm(pad) / 2) * PT_PER_MM), 'f');
   });
 
   // 2 diagonal corner M3 mounting holes
@@ -470,7 +472,7 @@ function appendBoardSlotCommands(
     const cx = toX(m.x);
     const cy = toY(m.y);
     lines.push('0 0 0 rg', pdfCirclePath(cx, cy, Math.max(2.3, m.drill / 2 + 0.7) * PT_PER_MM), 'f');
-    lines.push('1 1 1 rg', pdfCirclePath(cx, cy, (Math.min(m.drill, 1.3) / 2) * PT_PER_MM), 'f');
+    lines.push('1 1 1 rg', pdfCirclePath(cx, cy, (getPrintableAlignmentDrillMm(m) / 2) * PT_PER_MM), 'f');
   });
 
   if (!boardOnly) {

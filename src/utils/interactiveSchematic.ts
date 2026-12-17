@@ -535,7 +535,7 @@ export function buildSchematicWires(
       color: '#dc2626',
       strokeWidth: 3,
       active: true,
-      badge: { x: 1207, y: 744, text: 'NO → بوبین A1', width: 88 },
+      badge: { x: 1207, y: 744, text: 'NO + اسنابر داخلی → A1', width: 118 },
     },
     {
       id: 'relay-com-feed',
@@ -551,7 +551,7 @@ export function buildSchematicWires(
       color: '#ea580c',
       strokeWidth: 2.8,
       active: true,
-      badge: { x: 1207, y: 812, text: 'فاز فیوز ← COM', width: 92 },
+      badge: { x: 1207, y: 812, text: 'از L1* داخلی برد ← COM', width: 118 },
     },
 
     // ======================== ZMPT #1 (PHASE L1 -> G32) ========================

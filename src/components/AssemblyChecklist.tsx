@@ -41,10 +41,10 @@ export const AssemblyChecklist: React.FC<AssemblyChecklistProps> = ({
     },
     {
       id: 'relay-polarity-test',
-      phase: 'گام ۳ · تست رله',
-      title: 'تست تشخیص Active-HIGH یا Active-LOW رله JQC3F-05VDC-C قبل از کدنویسی',
+      phase: 'گام ۳ · تست و انتخاب حالت درایو رله',
+      title: 'تنظیم حالت تحریک رله (Hi-Z 2TY / Active-LOW / Active-HIGH) + تست ۶۰ ثانیه‌ای بدون ۲۲۰V',
       detail:
-        'بدون اتصال برق 220V، پایه‌های VCC و GND رله را به 5V و GND بزنید. پین IN را یک بار به 3V3 و یک بار به GND وصل کنید تا ببینید با کدام‌یک چراغ سبز «开关» روشن می‌شود. در کد قبلی شما Active-HIGH بوده است; پس نصب یک مقاومت 4.7kΩ از G23 به GND (Pull-Down) از روشن شدن لحظه‌ای رله هنگام ریست جلوگیری می‌کند.',
+        'اگر هر دو چراغ سبز و قرمز رله همیشه روشن هستند ولی رله تیک نمی‌زند، رله شما کلکتور-باز ۵ ولت (مثل ترانزیستور 2TY) دارد و پایه 3.3V اسپ۳۲ نمی‌تواند کامل خاموشش کند! در نسخه v8 کافیست در صفحه /tech یا داشبورد سرور حالت «Open-Drain Hi-Z (2TY)» یا «Active-LOW» را انتخاب کنید و دکمه «تست ۶۰ ثانیه‌ای رله (بدون ۲۲۰V)» را بزنید تا تیک رله را بشنوید.',
       critical: true,
     },
     {
@@ -69,10 +69,10 @@ export const AssemblyChecklist: React.FC<AssemblyChecklistProps> = ({
     },
     {
       id: 'ac-phase-neutral',
-      phase: 'گام ۶ · برق شهر و کنتاکتور',
-      title: `اتصال ترمینال سبز L و N ماژول‌های ZMPT فقط بین فاز و نول (${spec.phaseLabel})`,
+      phase: 'گام ۶ · ترمینال‌های ساده برق شهر و کنتاکتور (برد یونیورسال)',
+      title: `اتصال ۳ ترمینال ساده لبه برد (${spec.phaseLabel}) — بدون نیاز به سیم‌پل رله یا اسنابر`,
       detail:
-        'هرگز دو فاز (380V) را مستقیم به یک ماژول ZMPT101B نبندید! هر ماژول بین یک فاز (L1/L2/L3) و نول (N) بسته شود. خروجی COM و NO رله آبی فقط بویین A1/A2 کنتاکتور صنعتی را قطع و وصل کند.',
+        'روی برد یونیورسال فقط ۳ ترمینال پایین برد را می‌بندید: ۱) 5V IN (+5V و GND)، ۲) AC IN (در تک‌فاز فقط L1* و N*) که داخل برد مستقیم به ZMPT و COM رله و اسنابر می‌رود، و ۳) CONTACTOR (A1 و A2) که مستقیم به بوبین کنتاکتور ۲۲۰V بسته می‌شود. هرگز دو فاز ۳۸۰V را به یک کانال ZMPT نبندید.',
       critical: true,
     },
     {
@@ -296,7 +296,7 @@ export const AssemblyChecklist: React.FC<AssemblyChecklistProps> = ({
                 <strong>پایه دما <code className="font-mono">G4</code>:</strong> باید حدود <strong className="text-emerald-700 font-mono" dir="ltr">3.25V – 3.35V</strong> بخوانید.
               </li>
               <li>
-                <strong>تست فرمان رله با <span className="font-mono" dir="ltr">•)))</span>:</strong> از صفحه <code className="font-mono" dir="ltr">/tech</code> باکس دکمه «تست روشن کردن رله» را بزنید؛ باید صدای تیک + چراغ سبز رله روشن شود و بین پیچ‌های <strong>COM و NO</strong> مولتی‌متر بوق ممتد بزند.
+                <strong>تست فرمان رله با <span className="font-mono" dir="ltr">•)))</span> (بدون برق ۲۲۰V):</strong> در صفحه <code className="font-mono" dir="ltr">/tech</code> ابتدا حالت رله (<span dir="ltr">Hi-Z 2TY</span> / <span dir="ltr">Active-LOW</span> / <span dir="ltr">Active-HIGH</span>) را امتحان کنید و دکمه «تست ۶۰ ثانیه‌ای رله» را بزنید؛ باید صدای تیک + چراغ سبز روشن شود و بین خروجی‌های <strong><span dir="ltr">L1*</span> (AC IN) و <span dir="ltr">A1</span> (CONTACTOR)</strong> بوق بزند (نشان‌دهنده اتصال سالم مسیر داخلی).
               </li>
             </ul>
           </div>

@@ -55,7 +55,8 @@ export const GuidancePanel: React.FC<GuidancePanelProps> = ({
     deviceId: 'silentsho-01',
     phaseMode,
     voltageSenseMode,
-    relayActiveHigh: true,
+    relayActiveHigh: false,
+    relayLogicMode: 0,
   };
 
   const fullCode = useMemo(
@@ -144,13 +145,124 @@ export const GuidancePanel: React.FC<GuidancePanelProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto space-y-6" dir="rtl">
-      {/* Banner: Turn 13 Answer — ~2.4V Diagnosis + Corrected ESP32 Pinout + DIY PCB Designer */}
+      {/* Banner: SilentSho Pro v9 Direct Answers to Breadboard Test + 192.168.1.103 / 185.43.33.11:3000 Screenshots */}
+      <section className="bg-white border-2 border-emerald-500 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 text-emerald-700 shrink-0" />
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
+              پاسخ فوری و حل قطعی ۳ مشکل تست برد بُرد و اسکرین‌شات‌های جدید شما (نسخه ۹)
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              handleCopySnippet(
+                'check-creds-v9',
+                `cat /opt/silentsho-server/creds.json`
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-950 bg-emerald-50 border border-emerald-400 hover:bg-emerald-100 rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {copiedCmdId === 'check-creds-v9' ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedCmdId === 'check-creds-v9' ? 'کپی شد! در PuTTY راست‌کلیک کنید' : 'کپی دستور دیدن رمز واقعی MQTT سرور'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs sm:text-sm leading-6">
+          <div className="bg-rose-50/90 border border-rose-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-rose-950">۱. چرا روی <span dir="ltr">192.168.1.103</span> وای‌فای وصل بود، اما روی <span dir="ltr">185.43.33.11:3000</span> داده قدیمی (<span dir="ltr">8.8V</span>) گیر کرده بود؟</div>
+            <p className="text-slate-800 text-xs leading-6">
+              در اسکرین‌شات‌های شما، ماژول به مودم وصل شده بود اما به بروکر سرور وصل نبود! علت شماره یک: پس از ریفرش صفحه طراحی، کادر <strong>«رمز عبور MQTT»</strong> رمز تصادفی می‌سازد و با رمز اصلی روی سرور شما (<code className="font-mono bg-white px-1 rounded" dir="ltr">/opt/silentsho-server/creds.json</code>) یکی نیست، پس سرور با خطای <code className="font-mono font-bold bg-white px-1 rounded" dir="ltr">rc=5</code> اتصال را رد می‌کند. در نسخه ۹ قبل از دانلود <code className="font-mono" dir="ltr">.ino</code> حتماً رمز داخل <code className="font-mono" dir="ltr">creds.json</code> را کپی و در کادر MQTT بگذارید؛ همچنین در صفحه محلی <code className="font-mono font-bold bg-white px-1 rounded" dir="ltr">http://192.168.1.103/tech</code> دقیقاً کد خطای <code className="font-mono" dir="ltr">rc=</code> و تعداد قطعی‌ها را می‌بینید.
+            </p>
+          </div>
+
+          <div className="bg-indigo-50/90 border border-indigo-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-indigo-950">۲. ارتباط همیشه-آنلاین + تاریخچه ساعت دقیق قطع/وصل سرور (<span dir="ltr">HH:MM:SS</span>)</div>
+            <p className="text-slate-800 text-xs leading-6">
+              در فریمور نسخه ۹ اسکن شبکه ماینرها هر ۳ دقیقه (و فقط وقتی MQTT وصل است) اجرا می‌شود تا سوکت سرور خالی بماند، قفل <code className="font-mono" dir="ltr">Mutex</code> جلوی تداخل اسکن وای‌فای و MQTT را گرفت، و زمان اتصال وای‌فای به ۱۲ ثانیه افزایش یافت. در سرور نسخه ۹ نیز باگ «آنلاین کاذب بعد از <code className="font-mono" dir="ltr">LWT</code>» برطرف شد، ناظر ۱۸ ثانیه‌ای (<code className="font-mono" dir="ltr">Timeout</code>) اضافه شد و زیر هر باکس جدول <strong>«تاریخچه دقیق قطع و وصل ارتباط با سرور»</strong> ساعت دقیق قطعی، مدت و دلیل را نمایش می‌دهد.
+            </p>
+          </div>
+
+          <div className="bg-amber-50/90 border border-amber-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-amber-950">۳. چرا هنگام تست روی برد بُرد با آداپتور ۵ ولت و Micro-USB رله فرمان را اجرا نمی‌کرد؟</div>
+            <ul className="text-slate-800 text-xs leading-6 list-disc pr-4 space-y-1">
+              <li>
+                <strong>خطای <span dir="ltr">Phase_1_Loss</span> روی پایه شناور <span dir="ltr">G34 (~71V)</span>:</strong> وقتی ماژول ZMPT101B وصل نیست، <code className="font-mono" dir="ltr">G34</code> نویز <span dir="ltr">~71V</span> می‌خواند و کد برای ایمنی دستور «روشن» عادی را رد می‌کند! در تست بدون برق شهر از دکمه <strong>«تست رله ۶۰ ثانیه (بدون برق شهر)»</strong> استفاده کنید یا موقتاً «حفاظت ولتاژ» را روی غیرفعال بگذارید.
+              </li>
+              <li>
+                <strong>حتمی — زمین مشترک (<span dir="ltr">GND</span>) آداپتور ۵V و ESP32:</strong> وقتی ESP32 با کابل Micro-USB و رله با آداپتور ۵V مجزا روشن می‌شوند، حتماً سیم <strong>منفی (GND) آداپتور ۵V را به پین <code className="font-mono" dir="ltr">GND</code> برد ESP32</strong> وصل کنید؛ بدون زمین مشترک مدار پایه <code className="font-mono" dir="ltr">G23</code> بسته نمی‌شود و رله هیچ فرمانی نمی‌گیرد!
+              </li>
+            </ul>
+          </div>
+
+          <div className="bg-emerald-50/90 border border-emerald-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-emerald-950">۴. ۳ قدم سریع برای راه‌اندازی الان:</div>
+            <ol className="text-slate-800 text-xs leading-6 list-decimal pr-4 space-y-1">
+              <li>در PuTTY با دستور <code className="font-mono bg-white px-1 rounded" dir="ltr">cat /opt/silentsho-server/creds.json</code> رمز MQTT واقعی سرور را بردارید و در تب <strong>کدنویسی ESP32</strong> وارد کرده و کد نسخه ۹ را روی برد آپلود کنید.</li>
+              <li>در تب <strong>راه‌اندازی سرور و MQTT</strong> دکمه <strong>«کپی دستور آپدیت پنل و امکانات جدید»</strong> را زده و در PuTTY اجرا کنید تا جدول دقیق زمان قطع/وصل و هشدارهای آفلاین فعال شوند.</li>
+              <li>سیم <code className="font-mono" dir="ltr">GND</code> آداپتور ۵V را به <code className="font-mono" dir="ltr">GND</code> برد ESP32 وصل کنید و در پنل دکمه <strong>«تست رله ۶۰ ثانیه (بدون برق شهر)»</strong> را بزنید.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      {/* Banner: SilentSho Pro v8 Complete Answers (Relay 2TY Hi-Z, TEST_60S, Multi-WiFi, mDNS, Dual OTA, Universal PCB) */}
+      <section className="bg-white border-2 border-indigo-400 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="w-5 h-5 text-indigo-700 shrink-0" />
+          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+            راه‌حل قطعی گزارش شما در نسخه ۸ (چرا رله روشن نمی‌شد + اصلاح <span className="font-mono" dir="ltr">.local</span> + چند وای‌فای + OTA دوگانه + برد یونیورسال)
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs sm:text-sm leading-6">
+          <div className="bg-rose-50/90 border border-rose-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-rose-950">۱. علت کار نکردن رله و روشن ماندن هر دو چراغ قرمز و سبز + نوسان ۲ ثانیه‌ای</div>
+            <p className="text-slate-800 text-xs leading-6">
+              ماژول‌های رله آبی ۵ ولتی بازار دارای ترانزیستور PNP <code className="font-mono bg-white px-1 rounded" dir="ltr">2TY</code> هستند؛ وقتی <code className="font-mono" dir="ltr">GPIO23</code> در حالت عادی <code className="font-mono" dir="ltr">HIGH (3.3V)</code> خروجی می‌داد، اختلاف ولتاژ <span dir="ltr">5V - 3.3V = 1.7V</span> باعث می‌شد ترانزیستور نیمه‌روشن بماند و رله هرگز کلیک نکند! در <strong>نسخه ۸</strong> حالت پیش‌فرض <code className="font-mono font-bold bg-white px-1 rounded" dir="ltr">Open-Drain Hi-Z 2TY</code> اضافه شد (برای خاموشی پایه کاملاً آزاد <code className="font-mono" dir="ltr">INPUT</code> می‌شود و برای روشنی <code className="font-mono" dir="ltr">LOW</code> می‌گیرد) + دکمه <strong>«تست ۶۰ ثانیه‌ای رله»</strong> برای تست بدون برق ۲۲۰V و رفع نوسان ۲ ثانیه‌ای <code className="font-mono" dir="ltr">Phase_1_Loss</code> در گزارش شما.
+            </p>
+          </div>
+
+          <div className="bg-sky-50/90 border border-sky-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-sky-950">۲. رفع <span className="font-mono" dir="ltr">silentsho-01.local</span>، حذف فیلدهای MQTT و چند وای‌فای</div>
+            <ul className="text-slate-800 text-xs leading-6 list-disc pr-4 space-y-1">
+              <li>
+                <strong>لینک محلی + mDNS:</strong> نام <code className="font-mono" dir="ltr">WiFi.setHostname</code> قبل از اتصال مودم تنظیم و سرویس <code className="font-mono" dir="ltr">MDNS.addService(&quot;http&quot;)</code> اضافه شد؛ ضمناً داخل پنل سرور IP محلی باکس (مثل <span dir="ltr">http://192.168.1.102</span>) مستقیم قابل کلیک است.
+              </li>
+              <li>
+                <strong>حذف کامل فیلدهای سرور/MQTT از ESP32:</strong> از صفحه <code className="font-mono" dir="ltr">/tech</code> حذف و امن داخل فریمور ثابت شدند تا کاربر نتواند تغییرشان دهد.
+              </li>
+              <li>
+                <strong>ذخیره تا ۴ وای‌فای + حذف:</strong> پسورد و نام تا ۴ مودم در حافظه می‌مانند، اتوماتیک سوییچ می‌شوند و دکمه حذف دارند.
+              </li>
+            </ul>
+          </div>
+
+          <div className="bg-emerald-50/90 border border-emerald-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-bold text-emerald-950">۳. آپدیت بی‌سیم از سرور و وای‌فای + برد یونیورسال تک‌مدله</div>
+            <ul className="text-slate-800 text-xs leading-6 list-disc pr-4 space-y-1">
+              <li>
+                <strong>OTA دوگانه:</strong> هم روی وای‌فای محلی (<code className="font-mono" dir="ltr">/update</code> و <code className="font-mono" dir="ltr">ArduinoOTA</code>) و هم مستقیم از <strong>پنل سرور مرکزی روی اینترنت</strong> با آپلود فایل <code className="font-mono" dir="ltr">.bin</code>.
+              </li>
+              <li>
+                <strong>ارتباط همیشه-آنلاین:</strong> انتشار MQTT روی هسته ۱ با سوکت مجزا، اسکن غیرمسدودکننده وای‌فای و حذف خطای <code className="font-mono" dir="ltr">Phase_Imbalance</code>.
+              </li>
+              <li>
+                <strong>یک برد PCB یونیورسال با سوراخ‌های درشت‌تر:</strong> ابعاد <span dir="ltr">146×90.2mm</span> با جای ۳ ماژول (در تک‌فاز فقط ZMPT #1 را ببندید)، ۳ ترمینال ساده پایین و سیم‌کشی داخلی کامل اسنابر و L1/N بدون نیاز به سیم اضافی.
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Banner: Previous ~2.4V Diagnosis + Corrected ESP32 Pinout + DIY PCB Designer */}
       <section className="bg-white border-2 border-emerald-400 rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Gauge className="w-5 h-5 text-emerald-700 shrink-0" />
-          <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-            پاسخ جدید: علت ولتاژ <span className="font-mono" dir="ltr">~2.4V</span> در برد سوراخ‌دار + اصلاح جهت چپ/راست ESP32 + طراحی کامل <span className="font-mono" dir="ltr">PCB</span> چاپ اسید
-          </h1>
+          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+            راهنمای تشخیص ولتاژ <span className="font-mono" dir="ltr">~2.4V</span> + ترتیب چپ/راست پین‌های ESP32 + نکات چاپ PCB
+          </h2>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs sm:text-sm leading-6">
@@ -432,7 +544,7 @@ export const GuidancePanel: React.FC<GuidancePanelProps> = ({
         <div className="px-5 py-4 border-b border-emerald-100 bg-emerald-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-emerald-950">
-              ۸. کد کامل و جدید SilentSho Pro v5 (صفحه مشتری کاملاً مخفی + <span dir="ltr">/tech</span> اختصاصی + مکان‌یابی آنی ۱.۵ ثانیه‌ای)
+              ۸. کد کامل و جدید SilentSho Pro v9 (ارتباط همیشه-آنلاین سرور + عیب‌یاب rc + درایور رله Hi-Z 2TY + تست ۶۰ ثانیه‌ای + ۴ وای‌فای)
             </h2>
             <p className="text-xs text-emerald-900 mt-1 leading-6">
               کل کد قبلی داخل Arduino IDE را پاک کنید (<span className="font-mono">Ctrl+A</span> و <span className="font-mono">Delete</span>)، دکمه <strong>«کپی کل کد کامل»</strong> را بزنید، داخل Arduino Paste کنید (<span className="font-mono">Ctrl+V</span>) و آپلود کنید (یا از <span className="font-mono" dir="ltr">Sketch → Export Compiled Binary</span> خروجی <span className="font-mono" dir="ltr">.bin</span> گرفته و بی‌سیم آپلود کنید).

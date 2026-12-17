@@ -9,6 +9,7 @@ export interface FirmwareConfig {
   phaseMode: PhaseMode;
   voltageSenseMode: VoltageSenseMode;
   relayActiveHigh: boolean;
+  relayLogicMode?: 0 | 1 | 2;
 }
 
 export function sanitizeCppString(input: string): string {
@@ -17,8 +18,7 @@ export function sanitizeCppString(input: string): string {
 
 export function generateEsp32Firmware(cfg: FirmwareConfig): string {
   const phaseCount = getActivePhaseCount(cfg.phaseMode);
-  const relayOn = cfg.relayActiveHigh ? 'HIGH' : 'LOW';
-  const relayOff = cfg.relayActiveHigh ? 'LOW' : 'HIGH';
+  const defaultRelayMode = cfg.relayLogicMode ?? (cfg.relayActiveHigh ? 0 : 1);
   const defaultZmptScale = cfg.voltageSenseMode === '5v_divider' ? '0.680f' : '0.340f';
 
   const host = sanitizeCppString(cfg.serverIp.trim() || '185.43.33.11');
@@ -28,36 +28,20 @@ export function generateEsp32Firmware(cfg: FirmwareConfig): string {
 
   return `/*
  * ==============================================================================
- * SilentSho Pro v6 — ESP32 Commercial Controller
- * (Thermal Latch + Voltage Stabilization Timer + Calendar Scheduler +
- *  Universal ASIC Telemetry/Control + Remote Miner Web UI Proxy Tunnel)
+ * SilentSho Pro v8 — ESP32 Commercial Controller
+ * (Open-Drain Hi-Z 2TY Relay Driver + 60s Bench Test + Multi-WiFi 4 Profiles +
+ *  Non-Blocking Async Scan + Dual Wireless OTA + Remote Server Pull OTA)
  * ==============================================================================
- * ویژگی‌های کلیدی نسخه ۶:
- *   1) حفاظت دمای باکس با قفل دائمی (Thermal Latch):
- *      - با رسیدن دما به حد مجاز، رله فوراً قطع و قفل در NVS ذخیره می‌شود.
- *      - حتی با پایین آمدن دما یا قطع/وصل برق، خودکار روشن نمی‌شود؛ کاربر پس از رفع ایراد
- *        باید قفل را باز کرده و فرمان روشن شدن رله را بدهد.
- *   2) حفاظت ولتاژ و فازها + تایمر پایداری (Stabilization Timer):
- *      - با خروج ولتاژ از بازه یا عدم تعادل/قطع فاز، رله قطع می‌شود.
- *      - پس از بازگشت ولتاژ به محدوده مجاز، پس از سپری شدن زمان پایداری قابل تنظیم (voltRestoreSec)
- *        به‌صورت خودکار مجدداً وصل می‌شود (مشروط به نبود قفل دما، خاموشی دستی یا بازه قطع تایمر).
- *   3) زمان‌بند و تقویم هوشمند (NTP + همگام‌سازی ساعت سرور):
- *      - پشتیبانی از قوانین روزانه، روزهای هفته و تاریخ/ساعت مشخص (تا ۸ قانون در NVS).
- *   4) تله‌متری عمیق و کنترل کامل تمام برندهای ماینر بازار:
- *      - Antminer (Stock/Vnish/Braiins/LuxOS), Whatsminer (BTMiner+PSU), Avalon,
- *        IceRiver, Goldshell, Jasminer, iPollo, Innosilicon (TCP 4028 + HTTP 80)
- *      - استخراج دمای چیپ/برد، دور فن‌ها، ولتاژ/جریان/توان پاور، استخرها و تغییر استخر از راه دور.
- *   5) تانل پروکسی وب ماینر از راه دور:
- *      - باز کردن مستقیم صفحه وب تنظیمات هر ماینر روی شبکه محلی از داخل پنل وب سرور!
- *   6) جداسازی کامل صفحه محلی مشتری (/) و کنسول مخفی نصاب (/tech).
- *
- * کتابخانه‌های مورد نیاز در Arduino IDE (فقط همین ۴ کتابخانه کافیست):
- *   1) PubSubClient      by Nick O'Leary
- *   2) ArduinoJson       by Benoit Blanchon (نسخه 7)
- *   3) OneWire           by Jim Studt / Paul Stoffregen
- *   4) DallasTemperature by Miles Burton
- * (تمام کتابخانه‌های دیگر شامل WiFi، WebServer، HTTPClient، ESPmDNS، Update،
- *  Preferences و time.h به‌صورت داخلی داخل هسته ESP32 وجود دارند.)
+ * ویژگی‌های کلیدی نسخه ۸:
+ *   1) درایور سه‌حالته رله روی GPIO23 با حالت پیش‌فرض Open-Drain Hi-Z برای ماژول 2TY PNP:
+ *      - حل قطعی مشکل نیمه‌روشن ماندن LEDهای ماژول رله ۵ ولت و عمل نکردن کنتاکتور.
+ *      - پشتیبانی از دکمه تست ۶۰ ثانیه‌ای رله (TEST_60S) بدون نیاز به وصل برق ۲۲۰ ولت.
+ *   2) مدیریت هوشمند چند وای‌فای (تا ۴ مودم در NVS) + چرخش خودکار ۶.۵ ثانیه‌ای + حذف/انتخاب دستی.
+ *   3) حذف کامل فیلدهای IP/یوزر/پسورد سرور MQTT از صفحه /tech برد (ثابت و امن داخل فریمور).
+ *   4) اصلاح mDNS (WiFi.setHostname قبل از begin + سرویس http) + لینک مستقیم آی‌پی محلی.
+ *   5) پایداری همیشه-آنلاین سرور: کلاینت TCP مجزا برای MQTT، انتشار فقط روی هسته ۱،
+ *      اسکن غیرمسدودکننده وای‌فای، کالیبراسیون بدون اختلاف فاز مزاحم و عدم نوسان ۲ ثانیه‌ای.
+ *   6) آپدیت بی‌سیم دوگانه: از شبکه محلی (/update با نوار پیشرفت و ArduinoOTA) + از سرور مرکزی.
  * ==============================================================================
  */
 
@@ -66,6 +50,7 @@ export function generateEsp32Firmware(cfg: FirmwareConfig): string {
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Update.h>
+#include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <OneWire.h>
@@ -135,15 +120,23 @@ struct ProxyJob {
   String bodyB64;
 };
 
+struct WifiProfile {
+  String ssid;
+  String pass;
+};
+
 void inspectMiner(const String& ip, MinerInfo& out, String& richJsonOut);
 void publishTelemetry(bool force);
 void publishMinersJson();
 void postRichMinersToServer(const String& richJson);
+void startAsyncWifiScan(bool force);
+void serviceAsyncWifiScan();
+bool performRemoteServerOta(const String& binUrl, const String& expectedMd5);
 
 // ================= تنظیمات پین‌های سخت‌افزاری =================
 #define RELAY_PIN        23
-#define RELAY_ON         ${relayOn}
-#define RELAY_OFF        ${relayOff}
+#define MAX_WIFI_PROFILES 4
+#define DEFAULT_RELAY_MODE ${defaultRelayMode} // 0: Open-Drain Hi-Z 2TY | 1: Active-LOW | 2: Active-HIGH
 
 #define LED_PIN          2
 #define LED_ON           HIGH
@@ -224,39 +217,46 @@ DallasTemperature ds18b20(&oneWire);
 DeviceAddress tempAddr;
 bool hasTempAddr = false;
 
-WiFiClient wifiClient;
-PubSubClient mqtt(wifiClient);
+WiFiClient mqttNetClient;
+PubSubClient mqtt(mqttNetClient);
 WebServer webServer(80);
+
+// تنظیمات ثابت سرور مرکزی (غیرقابل دستکاری از /tech)
+const char* const cfgMqttHost = DEFAULT_MQTT_HOST;
+const uint16_t cfgMqttPort = DEFAULT_MQTT_PORT;
+const char* const cfgMqttUser = DEFAULT_MQTT_USER;
+const char* const cfgMqttPass = DEFAULT_MQTT_PASS;
 
 // تنظیمات ذخیره‌شونده در NVS
 char cfgWifiSsid[48] = "";
 char cfgWifiPass[64] = "";
+std::vector<WifiProfile> wifiProfiles;
+int activeWifiIdx = 0;
+unsigned long wifiSlotStartMs = 0;
+String wifiListJsonStored = "[]";
+
 char cfgApSsid[33] = DEFAULT_AP_SSID;
 char cfgApPass[65] = DEFAULT_AP_PASS;
-char cfgMqttHost[64] = DEFAULT_MQTT_HOST;
-uint16_t cfgMqttPort = DEFAULT_MQTT_PORT;
-char cfgMqttUser[48] = DEFAULT_MQTT_USER;
-char cfgMqttPass[64] = DEFAULT_MQTT_PASS;
 char cfgDeviceId[36] = DEFAULT_DEVICE_ID;
 char cfgMinerUser[36] = "root";
 char cfgMinerPass[48] = "root";
 
 uint8_t phaseCount = DEFAULT_PHASE_COUNT;
-uint8_t powerMode = 0;                      // 0: خاموش | 1: روشن | 2: حافظه‌دار
+uint8_t relayLogicMode = DEFAULT_RELAY_MODE; // 0: Hi-Z 2TY | 1: Active-LOW | 2: Active-HIGH
+uint8_t powerMode = 0;                       // 0: خاموش | 1: روشن | 2: حافظه‌دار
 uint16_t powerOnDelaySec = 5;
 uint32_t offlineCutSec = 0;
-int32_t tzOffsetSec = 12600;                // UTC+3:30 (تهران)
+int32_t tzOffsetSec = 12600;                 // UTC+3:30 (تهران)
 
 bool tempProtEnabled = true;
-int16_t tempLimitDeci = 700;                // 70.0 °C
+int16_t tempLimitDeci = 700;                 // 70.0 °C
 int16_t tempOffsetDeci = 0;
 uint8_t overheatStrikesLimit = 3;
 
 bool voltProtEnabled = true;
 float voltMinLimit = 185.0f;
 float voltMaxLimit = 250.0f;
-float voltImbalanceLimit = 25.0f;
-uint16_t voltRestoreSec = 15;               // مدت پایداری ولتاژ قبل از وصل خودکار مجدد (ثانیه)
+uint16_t voltRestoreSec = 15;                // مدت پایداری ولتاژ قبل از وصل خودکار مجدد (ثانیه)
 float zmptScale[3] = { ${defaultZmptScale}, ${defaultZmptScale}, ${defaultZmptScale} };
 
 // وضعیت‌های لحظه‌ای
@@ -270,11 +270,16 @@ bool thermalLockout = false;
 bool voltLockout = false;
 bool voltWasAutoCut = false;
 bool manualOffOverride = false;
+unsigned long relayBenchTestUntilMs = 0;
 String voltLockReason = "";
 unsigned long voltStableSinceMs = 0;
 uint16_t voltStableRemSec = 0;
 
 bool mqttVerifiedOnce = false;
+volatile bool mqttIsUpForCore0 = false;
+bool prevMqttConnected = false;
+uint32_t mqttDropCount = 0;
+String lastCmdNote = "";
 bool startupApplied = false;
 bool startupDelayPending = false;
 unsigned long startupOnAtMs = 0;
@@ -306,6 +311,17 @@ bool ntpStarted = false;
 uint8_t wifiFailAttempts = 0;
 uint8_t voltBadStrikes = 0;
 bool mdnsStarted = false;
+bool arduinoOtaStarted = false;
+
+bool wifiScanInProgress = false;
+unsigned long wifiScanStartedMs = 0;
+String cachedWifiScanJson = "[]";
+String cachedNearbyApsJson = "[]";
+
+volatile bool otaInProgress = false;
+volatile bool pendingMinersMqttPublish = false;
+String pendingOtaUrl = "";
+String pendingOtaMd5 = "";
 
 String schedJsonStored = "[]";
 std::vector<ScheduleRule> schedules;
@@ -319,7 +335,7 @@ volatile int discoveredMinersCount = 0;
 volatile bool scanRequestedNow = false;
 unsigned long lastFullScanMs = 0;
 
-String topicTelemetry, topicMiners, topicStatus, topicCmdRelay, topicCmdConfig, topicCmdMiner, topicCmdSchedule, topicCmdTime, topicCmdProxy;
+String topicTelemetry, topicMiners, topicStatus, topicOtaProgress, topicCmdRelay, topicCmdConfig, topicCmdMiner, topicCmdSchedule, topicCmdTime, topicCmdProxy, topicCmdOta;
 
 // ================= ابزارهای زمان و تقویم =================
 void syncClockEpoch(uint32_t epochUtc, int32_t newTzOffsetSec) {
@@ -364,31 +380,145 @@ void parseSchedulesJson(const String& jsonStr) {
   }
 }
 
-// ================= کنترل رله =================
+// ================= کنترل رله (Open-Drain Hi-Z 2TY / Active-LOW / Active-HIGH) =================
+bool isBenchTestActive() {
+  return (relayBenchTestUntilMs > 0 && (long)(relayBenchTestUntilMs - millis()) > 0);
+}
+
+uint16_t getBenchTestRemSec() {
+  if (!isBenchTestActive()) return 0;
+  return (uint16_t)((relayBenchTestUntilMs - millis() + 999UL) / 1000UL);
+}
+
+void applyRelayPin(bool on) {
+  if (relayLogicMode == 0) {
+    // Open-Drain Hi-Z: جلوگیری از نشت ۵ ولت ماژول 2TY PNP به پین ۳.۳ ولت ESP32 هنگام خاموشی
+    if (on) {
+      pinMode(RELAY_PIN, OUTPUT);
+      digitalWrite(RELAY_PIN, LOW);
+    } else {
+      digitalWrite(RELAY_PIN, HIGH);
+      pinMode(RELAY_PIN, INPUT);
+    }
+  } else if (relayLogicMode == 1) {
+    pinMode(RELAY_PIN, OUTPUT);
+    digitalWrite(RELAY_PIN, on ? LOW : HIGH);
+  } else {
+    pinMode(RELAY_PIN, OUTPUT);
+    digitalWrite(RELAY_PIN, on ? HIGH : LOW);
+  }
+}
+
 void setRelay(bool on, bool persistMemory) {
-  if (on && (thermalLockout || voltLockout || schedForcesOff)) {
+  bool bench = isBenchTestActive();
+  if (on && (thermalLockout || (!bench && voltLockout) || schedForcesOff)) {
     on = false;
   }
   bool changed = (relayState != on);
   relayState = on;
-  digitalWrite(RELAY_PIN, on ? RELAY_ON : RELAY_OFF);
+  applyRelayPin(on);
   if (changed) {
     addLog(on ? "Relay -> ON (روشن)" : "Relay -> OFF (خاموش)");
   }
-  if (persistMemory && powerMode == 2) {
+  if (persistMemory && powerMode == 2 && !bench) {
     prefs.begin("silentsho", false);
     prefs.putBool("lastRelay", relayState);
     prefs.end();
   }
 }
 
+// ================= مدیریت چند وای‌فای (تا ۴ شبکه با Failover خودکار) =================
+void syncActiveWifiChars() {
+  if (wifiProfiles.empty()) {
+    activeWifiIdx = 0;
+    cfgWifiSsid[0] = '\\0';
+    cfgWifiPass[0] = '\\0';
+    return;
+  }
+  if (activeWifiIdx < 0 || activeWifiIdx >= (int)wifiProfiles.size()) activeWifiIdx = 0;
+  strlcpy(cfgWifiSsid, wifiProfiles[activeWifiIdx].ssid.c_str(), sizeof(cfgWifiSsid));
+  strlcpy(cfgWifiPass, wifiProfiles[activeWifiIdx].pass.c_str(), sizeof(cfgWifiPass));
+}
+
+void parseWifiProfilesJson(const String& jsonStr) {
+  wifiProfiles.clear();
+  JsonDocument doc;
+  if (deserializeJson(doc, jsonStr)) return;
+  JsonArray arr = doc.as<JsonArray>();
+  if (arr.isNull()) return;
+  for (JsonObject o : arr) {
+    if (wifiProfiles.size() >= MAX_WIFI_PROFILES) break;
+    String s = o["ssid"] | "";
+    s.trim();
+    if (s.length() == 0) continue;
+    WifiProfile p;
+    p.ssid = s;
+    p.pass = o["pass"] | "";
+    wifiProfiles.push_back(p);
+  }
+}
+
+String serializeWifiProfilesJson() {
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  for (const auto& p : wifiProfiles) {
+    JsonObject o = arr.add<JsonObject>();
+    o["ssid"] = p.ssid;
+    o["pass"] = p.pass;
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+int findWifiProfileIndex(const String& ssid) {
+  for (size_t i = 0; i < wifiProfiles.size(); i++) {
+    if (wifiProfiles[i].ssid == ssid) return (int)i;
+  }
+  return -1;
+}
+
+void upsertWifiProfile(const String& ssid, const String& pass, bool makeActive) {
+  String s = ssid;
+  s.trim();
+  if (s.length() == 0) return;
+  int idx = findWifiProfileIndex(s);
+  if (idx >= 0) {
+    if (pass.length() > 0 || wifiProfiles[idx].pass.length() == 0) {
+      wifiProfiles[idx].pass = pass;
+    }
+    if (makeActive) activeWifiIdx = idx;
+  } else {
+    if (wifiProfiles.size() >= MAX_WIFI_PROFILES) {
+      wifiProfiles.erase(wifiProfiles.begin());
+      if (activeWifiIdx > 0) activeWifiIdx--;
+    }
+    WifiProfile p;
+    p.ssid = s;
+    p.pass = pass;
+    wifiProfiles.push_back(p);
+    if (makeActive) activeWifiIdx = (int)wifiProfiles.size() - 1;
+  }
+  wifiListJsonStored = serializeWifiProfilesJson();
+  syncActiveWifiChars();
+}
+
+bool removeWifiProfileByIndex(int idx) {
+  if (idx < 0 || idx >= (int)wifiProfiles.size()) return false;
+  wifiProfiles.erase(wifiProfiles.begin() + idx);
+  if (activeWifiIdx >= (int)wifiProfiles.size()) activeWifiIdx = 0;
+  wifiListJsonStored = serializeWifiProfilesJson();
+  syncActiveWifiChars();
+  return true;
+}
+
 // ================= موتور بدون‌توقف LED آبی روی برد (GPIO2) =================
 void syncLedMode() {
-  if (strlen(cfgWifiSsid) == 0) g_ledMode = LED_AP_ONLY;
+  if (wifiProfiles.empty() && strlen(cfgWifiSsid) == 0) g_ledMode = LED_AP_ONLY;
   else if (WiFi.status() != WL_CONNECTED) g_ledMode = LED_WIFI_WAIT;
   else if (!mqtt.connected()) g_ledMode = LED_MQTT_ERR;
   else if (thermalLockout) g_ledMode = LED_THERMAL_LOCK;
-  else if (voltLockout) g_ledMode = LED_VOLT_LOCK;
+  else if (voltLockout && !isBenchTestActive()) g_ledMode = LED_VOLT_LOCK;
   else if (startupDelayPending) g_ledMode = LED_DELAY_WAIT;
   else if (!sensorValid && sensorErrorCount >= 5) g_ledMode = LED_SENSOR_ERR;
   else g_ledMode = relayState ? LED_OK_RELAY_ON : LED_OK_RELAY_OFF;
@@ -421,12 +551,14 @@ void refreshTopics() {
   topicTelemetry   = prefix + "/telemetry";
   topicMiners      = prefix + "/miners";
   topicStatus      = prefix + "/status";
+  topicOtaProgress = prefix + "/ota";
   topicCmdRelay    = prefix + "/cmd/relay";
   topicCmdConfig   = prefix + "/cmd/config";
   topicCmdMiner    = prefix + "/cmd/miner";
   topicCmdSchedule = prefix + "/cmd/schedule";
   topicCmdTime     = prefix + "/cmd/time";
   topicCmdProxy    = prefix + "/cmd/proxy";
+  topicCmdOta      = prefix + "/cmd/ota";
 }
 
 void saveFlag(const char* key, bool val) {
@@ -439,20 +571,21 @@ void loadSettings() {
   prefs.begin("silentsho", true);
   strlcpy(cfgWifiSsid, prefs.getString("wSsid", "").c_str(), sizeof(cfgWifiSsid));
   strlcpy(cfgWifiPass, prefs.getString("wPass", "").c_str(), sizeof(cfgWifiPass));
+  wifiListJsonStored = prefs.getString("wifiList", "[]");
+  activeWifiIdx = (int)prefs.getUChar("wifiIdx", 0);
+
   strlcpy(cfgApSsid, prefs.getString("apSsid", DEFAULT_AP_SSID).c_str(), sizeof(cfgApSsid));
   if (strlen(cfgApSsid) == 0) strlcpy(cfgApSsid, DEFAULT_AP_SSID, sizeof(cfgApSsid));
   strlcpy(cfgApPass, prefs.getString("apPass", DEFAULT_AP_PASS).c_str(), sizeof(cfgApPass));
   if (strlen(cfgApPass) > 0 && strlen(cfgApPass) < 8) cfgApPass[0] = '\\0';
-  strlcpy(cfgMqttHost, prefs.getString("mqttHost", DEFAULT_MQTT_HOST).c_str(), sizeof(cfgMqttHost));
-  cfgMqttPort = prefs.getUShort("mqttPort", DEFAULT_MQTT_PORT);
-  strlcpy(cfgMqttUser, prefs.getString("mqttUser", DEFAULT_MQTT_USER).c_str(), sizeof(cfgMqttUser));
-  strlcpy(cfgMqttPass, prefs.getString("mqttPass", DEFAULT_MQTT_PASS).c_str(), sizeof(cfgMqttPass));
   strlcpy(cfgDeviceId, prefs.getString("devId", DEFAULT_DEVICE_ID).c_str(), sizeof(cfgDeviceId));
   strlcpy(cfgMinerUser, prefs.getString("minUser", "root").c_str(), sizeof(cfgMinerUser));
   strlcpy(cfgMinerPass, prefs.getString("minPass", "root").c_str(), sizeof(cfgMinerPass));
 
   phaseCount = prefs.getUChar("phaseCnt", DEFAULT_PHASE_COUNT);
   if (phaseCount < 1 || phaseCount > 3) phaseCount = 3;
+  relayLogicMode = prefs.getUChar("relLogic", DEFAULT_RELAY_MODE);
+  if (relayLogicMode > 2) relayLogicMode = DEFAULT_RELAY_MODE;
   powerMode = prefs.getUChar("pwrMode", 0);
   savedRelayMemory = prefs.getBool("lastRelay", false);
   powerOnDelaySec = prefs.getUShort("pwrDelay", 5);
@@ -470,7 +603,6 @@ void loadSettings() {
   voltProtEnabled = prefs.getBool("vProt", true);
   voltMinLimit = prefs.getFloat("vMin", 185.0f);
   voltMaxLimit = prefs.getFloat("vMax", 250.0f);
-  voltImbalanceLimit = prefs.getFloat("vImb", 25.0f);
   voltRestoreSec = prefs.getUShort("vRestSec", 15);
   zmptScale[0] = prefs.getFloat("zSc0", ${defaultZmptScale});
   zmptScale[1] = prefs.getFloat("zSc1", ${defaultZmptScale});
@@ -478,27 +610,36 @@ void loadSettings() {
   schedJsonStored = prefs.getString("schedJson", "[]");
   prefs.end();
 
+  parseWifiProfilesJson(wifiListJsonStored);
+  if (wifiProfiles.empty() && strlen(cfgWifiSsid) > 0) {
+    upsertWifiProfile(String(cfgWifiSsid), String(cfgWifiPass), true);
+  } else {
+    syncActiveWifiChars();
+  }
+
   parseSchedulesJson(schedJsonStored);
   refreshTopics();
+  applyRelayPin(false);
   if (thermalLockout) {
     addLog("Thermal Lockout Restored from NVS (Manual Inspection + Unlock Required)");
   }
 }
 
 void saveSettings() {
+  wifiListJsonStored = serializeWifiProfilesJson();
+  syncActiveWifiChars();
   prefs.begin("silentsho", false);
   prefs.putString("wSsid", cfgWifiSsid);
   prefs.putString("wPass", cfgWifiPass);
+  prefs.putString("wifiList", wifiListJsonStored);
+  prefs.putUChar("wifiIdx", (uint8_t)max(0, activeWifiIdx));
   prefs.putString("apSsid", cfgApSsid);
   prefs.putString("apPass", cfgApPass);
-  prefs.putString("mqttHost", cfgMqttHost);
-  prefs.putUShort("mqttPort", cfgMqttPort);
-  prefs.putString("mqttUser", cfgMqttUser);
-  prefs.putString("mqttPass", cfgMqttPass);
   prefs.putString("devId", cfgDeviceId);
   prefs.putString("minUser", cfgMinerUser);
   prefs.putString("minPass", cfgMinerPass);
   prefs.putUChar("phaseCnt", phaseCount);
+  prefs.putUChar("relLogic", relayLogicMode);
   prefs.putUChar("pwrMode", powerMode);
   prefs.putUShort("pwrDelay", powerOnDelaySec);
   prefs.putUInt("offCut", offlineCutSec);
@@ -513,7 +654,6 @@ void saveSettings() {
   prefs.putBool("vProt", voltProtEnabled);
   prefs.putFloat("vMin", voltMinLimit);
   prefs.putFloat("vMax", voltMaxLimit);
-  prefs.putFloat("vImb", voltImbalanceLimit);
   prefs.putUShort("vRestSec", voltRestoreSec);
   prefs.putFloat("zSc0", zmptScale[0]);
   prefs.putFloat("zSc1", zmptScale[1]);
@@ -571,31 +711,28 @@ void evaluateVoltageSafety() {
   }
 
   String reason = "";
-  float minV = 999.0f;
-  float maxV = 0.0f;
   for (uint8_t i = 0; i < phaseCount; i++) {
     float v = phaseVoltages[i];
-    if (v < minV) minV = v;
-    if (v > maxV) maxV = v;
     if (v < 90.0f) {
       reason = "Phase_" + String(i + 1) + "_Loss";
+      break;
     } else if (v < voltMinLimit) {
       reason = "UnderVoltage_L" + String(i + 1);
+      break;
     } else if (v > voltMaxLimit) {
       reason = "OverVoltage_L" + String(i + 1);
+      break;
     }
-  }
-  if (reason.length() == 0 && phaseCount >= 2 && (maxV - minV) > voltImbalanceLimit) {
-    reason = "Phase_Imbalance";
   }
 
   unsigned long now = millis();
+  bool bench = isBenchTestActive();
   if (reason.length() > 0) {
     voltStableSinceMs = 0;
     if (voltBadStrikes < 5) voltBadStrikes++;
     if (voltBadStrikes >= 3) {
       voltStableRemSec = voltRestoreSec;
-      bool shouldRememberAutoCut = relayState ||
+      bool shouldRememberAutoCut = (relayState && !bench) ||
         (!startupApplied && (powerMode == 1 || (powerMode == 2 && savedRelayMemory))) ||
         voltWasAutoCut;
       if (shouldRememberAutoCut && !manualOffOverride && !voltWasAutoCut) {
@@ -607,7 +744,7 @@ void evaluateVoltageSafety() {
       }
       voltLockout = true;
       voltLockReason = reason;
-      if (relayState) {
+      if (relayState && !bench) {
         setRelay(false, false);
         publishTelemetry(true);
       }
@@ -1445,21 +1582,87 @@ void executeUniversalMinerAction(const String& ip, const String& action, JsonDoc
 void applySoftApConfig() {
   if (strlen(cfgApSsid) == 0) strlcpy(cfgApSsid, DEFAULT_AP_SSID, sizeof(cfgApSsid));
   if (strlen(cfgApPass) >= 8) {
-    WiFi.softAP(cfgApSsid, cfgApPass, 6);
+    WiFi.softAP((const char*)cfgApSsid, (const char*)cfgApPass, 6);
     addLog("Hotspot Active (Password Protected): " + String(cfgApSsid) + " | IP: " + WiFi.softAPIP().toString());
   } else {
     cfgApPass[0] = '\\0';
-    WiFi.softAP(cfgApSsid, NULL, 6);
+    WiFi.softAP((const char*)cfgApSsid, (const char*)nullptr, 6);
     addLog("Hotspot Active (Open): " + String(cfgApSsid) + " | IP: " + WiFi.softAPIP().toString());
   }
 }
 
-void serviceLocationCheckin() {
-  if (WiFi.status() != WL_CONNECTED) return;
+void startAsyncWifiScan(bool force) {
   unsigned long now = millis();
-  unsigned long interval = firstLocationSent ? 900000UL : 10000UL;
+  if (wifiScanInProgress) return;
+  if (!force && wifiScanStartedMs != 0 && (now - wifiScanStartedMs < 20000UL)) return;
+  WiFi.scanNetworks(true, true);
+  wifiScanInProgress = true;
+  wifiScanStartedMs = now;
+}
+
+void serviceAsyncWifiScan() {
+  if (!wifiScanInProgress) return;
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) {
+    if (millis() - wifiScanStartedMs > 12000UL) {
+      WiFi.scanDelete();
+      wifiScanInProgress = false;
+    }
+    return;
+  }
+  if (n >= 0) {
+    JsonDocument uiDoc;
+    JsonArray uiArr = uiDoc.to<JsonArray>();
+    JsonDocument locDoc;
+    JsonArray locArr = locDoc.to<JsonArray>();
+    int addedLoc = 0;
+    for (int i = 0; i < n; i++) {
+      String s = WiFi.SSID(i);
+      String bssid = WiFi.BSSIDstr(i);
+      int32_t rssi = WiFi.RSSI(i);
+      if (s.length() > 0 && uiArr.size() < 16) {
+        JsonObject o = uiArr.add<JsonObject>();
+        o["ssid"] = s;
+        o["rssi"] = rssi;
+      }
+      if (bssid.length() >= 11 && addedLoc < 8) {
+        JsonObject ap = locArr.add<JsonObject>();
+        ap["mac"] = bssid;
+        ap["rssi"] = rssi;
+        ap["ch"] = WiFi.channel(i);
+        ap["ssid"] = s;
+        addedLoc++;
+      }
+    }
+    String nextScanJson;
+    String nextApsJson;
+    serializeJson(uiDoc, nextScanJson);
+    serializeJson(locDoc, nextApsJson);
+    if (stateMutex && xSemaphoreTake(stateMutex, pdMS_TO_TICKS(150))) {
+      cachedWifiScanJson = nextScanJson;
+      cachedNearbyApsJson = nextApsJson;
+      xSemaphoreGive(stateMutex);
+    } else {
+      cachedWifiScanJson = nextScanJson;
+      cachedNearbyApsJson = nextApsJson;
+    }
+  }
+  WiFi.scanDelete();
+  wifiScanInProgress = false;
+}
+
+void serviceLocationCheckin() {
+  if (WiFi.status() != WL_CONNECTED || otaInProgress) return;
+  unsigned long now = millis();
+  unsigned long interval = firstLocationSent ? 900000UL : 12000UL;
   if (lastLocationCheckinMs != 0 && (now - lastLocationCheckinMs < interval)) return;
   lastLocationCheckinMs = now;
+
+  String apsSnap = "[]";
+  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100))) {
+    apsSnap = cachedNearbyApsJson;
+    xSemaphoreGive(stateMutex);
+  }
 
   JsonDocument doc;
   doc["deviceId"] = cfgDeviceId;
@@ -1469,30 +1672,21 @@ void serviceLocationCheckin() {
   doc["bssid"] = WiFi.BSSIDstr();
   doc["rssi"] = WiFi.RSSI();
 
-  JsonArray aps = doc["aps"].to<JsonArray>();
-  int n = WiFi.scanNetworks(false, true);
-  if (n > 0) {
-    int added = 0;
-    for (int i = 0; i < n && added < 8; i++) {
-      String bssid = WiFi.BSSIDstr(i);
-      if (bssid.length() < 11) continue;
-      JsonObject ap = aps.add<JsonObject>();
-      ap["mac"] = bssid;
-      ap["rssi"] = WiFi.RSSI(i);
-      ap["ch"] = WiFi.channel(i);
-      ap["ssid"] = WiFi.SSID(i);
-      added++;
-    }
+  JsonDocument apParsed;
+  if (!deserializeJson(apParsed, apsSnap) && apParsed.is<JsonArray>()) {
+    doc["aps"] = apParsed.as<JsonArray>();
+  } else {
+    doc["aps"].to<JsonArray>();
   }
-  WiFi.scanDelete();
 
   String body;
   serializeJson(doc, body);
 
+  WiFiClient checkinClient;
   HTTPClient http;
   http.setTimeout(3500);
   String url = "http://" + String(cfgMqttHost) + ":" + String(DEFAULT_WEB_PORT) + "/api/device-checkin";
-  if (http.begin(url)) {
+  if (http.begin(checkinClient, url)) {
     http.addHeader("Content-Type", "application/json");
     int code = http.POST(body);
     addLog("Location/Time Check-in HTTP -> " + String(code));
@@ -1515,11 +1709,12 @@ void serviceLocationCheckin() {
 }
 
 void postRichMinersToServer(const String& richJson) {
-  if (WiFi.status() != WL_CONNECTED || richJson.length() < 4) return;
+  if (WiFi.status() != WL_CONNECTED || otaInProgress || richJson.length() < 4) return;
+  WiFiClient upClient;
   HTTPClient http;
   http.setTimeout(4000);
   String url = "http://" + String(cfgMqttHost) + ":" + String(DEFAULT_WEB_PORT) + "/api/device-miners";
-  if (http.begin(url)) {
+  if (http.begin(upClient, url)) {
     http.addHeader("Content-Type", "application/json");
     http.POST(richJson);
     http.end();
@@ -1711,10 +1906,10 @@ void proxyWorkerTask(void* param) {
 void minerScannerTask(void* param) {
   (void)param;
   for (;;) {
-    if (WiFi.status() == WL_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED && !otaInProgress) {
       serviceLocationCheckin();
       unsigned long now = millis();
-      if (scanRequestedNow || (now - lastFullScanMs >= 30000) || lastFullScanMs == 0) {
+      if (mqttVerifiedOnce && mqttIsUpForCore0 && (scanRequestedNow || (now - lastFullScanMs >= 180000UL) || lastFullScanMs == 0)) {
         scanRequestedNow = false;
         lastFullScanMs = now;
         IPAddress local = WiFi.localIP();
@@ -1723,12 +1918,12 @@ void minerScannerTask(void* param) {
         bool firstRich = true;
 
         for (int hostOctet = 1; hostOctet <= 254; hostOctet++) {
-          if (WiFi.status() != WL_CONNECTED) break;
+          if (WiFi.status() != WL_CONNECTED || otaInProgress || (!mqttIsUpForCore0 && !scanRequestedNow)) break;
           if (hostOctet == local[3]) continue;
           IPAddress targetIp(local[0], local[1], local[2], hostOctet);
           String ipStr = targetIp.toString();
 
-          if (probePortOpen(ipStr, 4028, 85) || probePortOpen(ipStr, 80, 75)) {
+          if (probePortOpen(ipStr, 4028, 75) || probePortOpen(ipStr, 80, 65)) {
             MinerInfo info;
             String richItem;
             inspectMiner(ipStr, info, richItem);
@@ -1742,20 +1937,133 @@ void minerScannerTask(void* param) {
               if (freshList.size() >= 64) break;
             }
           }
-          vTaskDelay(pdMS_TO_TICKS(5));
+          vTaskDelay(pdMS_TO_TICKS(45));
         }
 
-        richBatch += "]}";
-        if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(500))) {
-          discoveredMiners = freshList;
-          discoveredMinersCount = (int)discoveredMiners.size();
-          xSemaphoreGive(stateMutex);
+        if (!otaInProgress) {
+          richBatch += "]}";
+          if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(500))) {
+            discoveredMiners = freshList;
+            discoveredMinersCount = (int)discoveredMiners.size();
+            xSemaphoreGive(stateMutex);
+          }
+          postRichMinersToServer(richBatch);
+          pendingMinersMqttPublish = true;
         }
-        postRichMinersToServer(richBatch);
-        publishMinersJson();
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(400));
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
+
+// ================= آپدیت بی‌سیم از طریق سرور مرکزی (Remote Server Pull OTA) =================
+void publishOtaStatus(const String& stage, int pct, const String& msg) {
+  if (!mqtt.connected()) return;
+  JsonDocument doc;
+  doc["deviceId"] = cfgDeviceId;
+  doc["stage"] = stage;
+  doc["pct"] = pct;
+  doc["msg"] = msg;
+  String out;
+  serializeJson(doc, out);
+  mqtt.publish(topicOtaProgress.c_str(), out.c_str(), false);
+}
+
+bool performRemoteServerOta(const String& binUrl, const String& expectedMd5) {
+  if (WiFi.status() != WL_CONNECTED || binUrl.length() < 10) return false;
+  otaInProgress = true;
+  addLog("Remote OTA Starting: " + binUrl);
+  publishOtaStatus("downloading", 0, "در حال دریافت فایل فریمور از سرور...");
+
+  WiFiClient otaNet;
+  HTTPClient http;
+  http.setTimeout(15000);
+  if (!http.begin(otaNet, binUrl)) {
+    publishOtaStatus("error", 0, "خطا در اتصال به لینک فریمور");
+    otaInProgress = false;
+    return false;
+  }
+
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) {
+    publishOtaStatus("error", 0, "کد خطای سرور OTA: " + String(code));
+    http.end();
+    otaInProgress = false;
+    return false;
+  }
+
+  int totalLen = http.getSize();
+  if (totalLen > 0 && totalLen < 100000) {
+    publishOtaStatus("error", 0, "اندازه فایل نامعتبر است");
+    http.end();
+    otaInProgress = false;
+    return false;
+  }
+
+  if (!Update.begin(totalLen > 0 ? (size_t)totalLen : UPDATE_SIZE_UNKNOWN)) {
+    publishOtaStatus("error", 0, String("خطای شروع فلش: ") + Update.errorString());
+    http.end();
+    otaInProgress = false;
+    return false;
+  }
+  if (expectedMd5.length() == 32) {
+    Update.setMD5(expectedMd5.c_str());
+  }
+
+  WiFiClient* stream = http.getStreamPtr();
+  uint8_t buf[1024];
+  size_t written = 0;
+  int lastReportedPct = -1;
+  unsigned long lastDataMs = millis();
+
+  while (http.connected() && (totalLen <= 0 || written < (size_t)totalLen)) {
+    size_t avail = stream->available();
+    if (avail) {
+      size_t rd = stream->readBytes(buf, min(avail, sizeof(buf)));
+      if (rd > 0) {
+        if (Update.write(buf, rd) != rd) {
+          publishOtaStatus("error", 0, "خطا در نوشتن روی فلش ESP32");
+          Update.abort();
+          http.end();
+          otaInProgress = false;
+          return false;
+        }
+        written += rd;
+        lastDataMs = millis();
+        if (totalLen > 0) {
+          int pct = (int)((written * 100UL) / (size_t)totalLen);
+          if (pct >= lastReportedPct + 10 || pct == 100) {
+            lastReportedPct = pct;
+            publishOtaStatus("flashing", pct, "در حال نوشتن فریمور: " + String(pct) + "%");
+          }
+        }
+      }
+    } else {
+      if (millis() - lastDataMs > 12000UL) {
+        publishOtaStatus("error", 0, "وقفه در دریافت فایل از سرور");
+        Update.abort();
+        http.end();
+        otaInProgress = false;
+        return false;
+      }
+      delay(2);
+    }
+    serviceLed();
+    if (mqtt.connected()) mqtt.loop();
+  }
+
+  http.end();
+  if (Update.end(true)) {
+    publishOtaStatus("success", 100, "آپدیت موفق! در حال ریستارت...");
+    addLog("Remote OTA Success (" + String(written) + " bytes) -> Rebooting");
+    mqtt.loop();
+    delay(500);
+    ESP.restart();
+    return true;
+  } else {
+    publishOtaStatus("error", 0, String("خطای پایان آپدیت: ") + Update.errorString());
+    otaInProgress = false;
+    return false;
   }
 }
 
@@ -1770,12 +2078,17 @@ void publishTelemetry(bool force) {
   doc["deviceId"] = cfgDeviceId;
   doc["chipMac"] = WiFi.macAddress();
   doc["ip"] = WiFi.localIP().toString();
+  doc["staHost"] = String(cfgDeviceId) + ".local";
   doc["ssid"] = WiFi.SSID();
   doc["bssid"] = WiFi.BSSIDstr();
   doc["apSsid"] = cfgApSsid;
   doc["apProtected"] = (strlen(cfgApPass) >= 8);
   doc["rssi"] = WiFi.RSSI();
+  doc["wifiCount"] = (int)wifiProfiles.size();
   doc["phaseCount"] = phaseCount;
+  doc["relayLogicMode"] = relayLogicMode;
+  doc["benchTest"] = isBenchTestActive();
+  doc["benchRem"] = getBenchTestRemSec();
   doc["v1"] = round(phaseVoltages[0] * 10.0f) / 10.0f;
   doc["v2"] = round(phaseVoltages[1] * 10.0f) / 10.0f;
   doc["v3"] = round(phaseVoltages[2] * 10.0f) / 10.0f;
@@ -1794,6 +2107,10 @@ void publishTelemetry(bool force) {
   doc["schedLabel"] = schedActiveLabel;
   doc["deviceEpoch"] = getCurrentUtcEpoch();
   doc["minersCount"] = (int)discoveredMinersCount;
+  doc["drops"] = mqttDropCount;
+  doc["mqttRc"] = lastMqttStateCode;
+  doc["resetReason"] = getResetReasonText();
+  if (lastCmdNote.length() > 0) doc["cmdNote"] = lastCmdNote;
 
   // ارسال تنظیمات حفاظت فعلی برد به سرور برای نمایش دقیق در داشبورد
   JsonObject cfg = doc["prot"].to<JsonObject>();
@@ -1804,8 +2121,8 @@ void publishTelemetry(bool force) {
   cfg["vProt"] = voltProtEnabled;
   cfg["vMin"] = voltMinLimit;
   cfg["vMax"] = voltMaxLimit;
-  cfg["vImb"] = voltImbalanceLimit;
   cfg["vRest"] = voltRestoreSec;
+  cfg["relLogic"] = relayLogicMode;
   cfg["pwrDelay"] = powerOnDelaySec;
   cfg["offCut"] = offlineCutSec;
   cfg["minUser"] = cfgMinerUser;
@@ -1853,26 +2170,50 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   String top = String(topic);
 
   if (top == topicCmdRelay) {
-    if (msg == "ON" || msg == "1") {
+    if (msg == "TEST_60S") {
       if (clearThermalLockout(false)) {
+        manualOffOverride = false;
+        saveFlag("manOff", false);
+        relayBenchTestUntilMs = millis() + 60000UL;
+        setRelay(true, false);
+        lastCmdNote = "Relay 60s Bench Test Started";
+        addLog("Relay 60s Bench Test Started via Server (Bypassing VoltLock)");
+      } else {
+        lastCmdNote = "Refused TEST_60S: ThermalLock active";
+      }
+    } else if (msg == "ON" || msg == "1") {
+      if (voltLockout && !isBenchTestActive()) {
+        lastCmdNote = "Refused ON: VoltLock (" + voltLockReason + ")";
+        addLog("Refused Relay ON: VoltLock active (" + voltLockReason + "). Use TEST_60S for bench test.");
+      } else if (clearThermalLockout(false)) {
         manualOffOverride = false;
         voltWasAutoCut = false;
         saveFlag("manOff", false);
         saveFlag("vAutoCut", false);
         setRelay(true, true);
+        lastCmdNote = "Relay ON OK";
+      } else {
+        lastCmdNote = "Refused ON: ThermalLock active";
       }
     } else if (msg == "OFF" || msg == "0") {
+      relayBenchTestUntilMs = 0;
       manualOffOverride = true;
       voltWasAutoCut = false;
       saveFlag("manOff", true);
       saveFlag("vAutoCut", false);
       setRelay(false, true);
+      lastCmdNote = "Relay OFF OK";
     }
     publishTelemetry(true);
   } else if (top == topicCmdConfig) {
     JsonDocument doc;
     if (!deserializeJson(doc, msg)) {
       if (doc["phaseCount"].is<uint8_t>()) phaseCount = constrain((int)doc["phaseCount"], 1, 3);
+      if (doc["relayLogicMode"].is<int>()) {
+        relayLogicMode = (uint8_t)constrain((int)doc["relayLogicMode"], 0, 2);
+        applyRelayPin(relayState);
+        addLog("Relay Logic Mode changed to: " + String(relayLogicMode));
+      }
       if (doc["powerMode"].is<uint8_t>()) powerMode = constrain((int)doc["powerMode"], 0, 2);
       if (doc["powerOnDelaySec"].is<int>()) powerOnDelaySec = (uint16_t)constrain((int)doc["powerOnDelaySec"], 0, 600);
       if (doc["offlineCutSec"].is<int>()) offlineCutSec = (uint32_t)constrain((int)doc["offlineCutSec"], 0, 86400);
@@ -1885,7 +2226,6 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
       if (doc["voltProtEnabled"].is<bool>()) voltProtEnabled = doc["voltProtEnabled"].as<bool>();
       if (doc["voltMin"].is<float>()) voltMinLimit = constrain(doc["voltMin"].as<float>(), 80.0f, 220.0f);
       if (doc["voltMax"].is<float>()) voltMaxLimit = constrain(doc["voltMax"].as<float>(), 200.0f, 300.0f);
-      if (doc["voltImbalanceLimit"].is<float>()) voltImbalanceLimit = constrain(doc["voltImbalanceLimit"].as<float>(), 5.0f, 100.0f);
       if (doc["voltRestoreSec"].is<int>()) voltRestoreSec = (uint16_t)constrain((int)doc["voltRestoreSec"], 3, 1800);
 
       if (doc["minerUser"].is<const char*>()) strlcpy(cfgMinerUser, doc["minerUser"].as<String>().c_str(), sizeof(cfgMinerUser));
@@ -1975,46 +2315,79 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
         delete job;
       }
     }
+  } else if (top == topicCmdOta) {
+    JsonDocument odoc;
+    if (!deserializeJson(odoc, msg)) {
+      String url = odoc["url"] | "";
+      String md5 = odoc["md5"] | "";
+      if (url.startsWith("http://") || url.startsWith("https://")) {
+        pendingOtaUrl = url;
+        pendingOtaMd5 = md5;
+      }
+    }
   }
 }
 
 void serviceWifiSta() {
-  if (strlen(cfgWifiSsid) == 0) return;
+  if (wifiProfiles.empty()) {
+    mdnsStarted = false;
+    return;
+  }
 
   if (WiFi.status() == WL_CONNECTED) {
     if (wifiFailAttempts > 0 || lastLocationCheckinMs == 0) {
       wifiFailAttempts = 0;
       firstLocationSent = false;
       lastLocationCheckinMs = 0;
-      addLog("WiFi Connected! IP: " + WiFi.localIP().toString());
+      addLog("WiFi Connected! SSID: " + WiFi.SSID() + " | IP: " + WiFi.localIP().toString());
     }
     if (!ntpStarted) {
       ntpStarted = true;
       configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
     }
     if (!mdnsStarted) {
-      if (MDNS.begin(cfgDeviceId)) {
+      MDNS.end();
+      if (MDNS.begin((const char*)cfgDeviceId)) {
+        MDNS.addService("http", "tcp", 80);
+        MDNS.addServiceTxt("http", "tcp", "id", (const char*)cfgDeviceId);
         mdnsStarted = true;
-        addLog("mDNS Active: http://" + String(cfgDeviceId) + ".local");
+        addLog("mDNS Active: http://" + String(cfgDeviceId) + ".local (or http://" + WiFi.localIP().toString() + ")");
       }
+    }
+    if (!arduinoOtaStarted) {
+      ArduinoOTA.setHostname((const char*)cfgDeviceId);
+      ArduinoOTA.onStart([]() { otaInProgress = true; addLog("ArduinoOTA LAN Update Started"); });
+      ArduinoOTA.onEnd([]() { otaInProgress = false; addLog("ArduinoOTA Success!"); });
+      ArduinoOTA.onError([](ota_error_t err) { otaInProgress = false; addLog("ArduinoOTA Error: " + String((int)err)); });
+      ArduinoOTA.begin();
+      arduinoOtaStarted = true;
     }
     return;
   }
 
-  unsigned long retryInterval = (wifiFailAttempts >= 4) ? 35000UL : 15000UL;
+  if (mdnsStarted) {
+    mdnsStarted = false;
+    addLog("WiFi Disconnected -> Rotating saved profiles...");
+  }
+
   unsigned long now = millis();
-  if (lastWifiAttemptMs == 0 || (now - lastWifiAttemptMs >= retryInterval)) {
+  if (lastWifiAttemptMs == 0 || (now - lastWifiAttemptMs >= 12000UL)) {
+    if (lastWifiAttemptMs != 0 && wifiProfiles.size() > 1) {
+      activeWifiIdx = (activeWifiIdx + 1) % (int)wifiProfiles.size();
+      syncActiveWifiChars();
+    }
     lastWifiAttemptMs = now;
     wifiFailAttempts++;
-    addLog("Connecting WiFi SSID: " + String(cfgWifiSsid) + " (try #" + String(wifiFailAttempts) + ")");
-    WiFi.begin(cfgWifiSsid, cfgWifiPass);
+    addLog("Connecting WiFi [" + String(activeWifiIdx + 1) + "/" + String(wifiProfiles.size()) + "]: " + String(cfgWifiSsid) + " (try #" + String(wifiFailAttempts) + ")");
+    WiFi.setHostname((const char*)cfgDeviceId);
+    WiFi.begin((const char*)cfgWifiSsid, (const char*)cfgWifiPass);
   }
 }
 
 void ensureMqttConnected() {
-  if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
+  if (WiFi.status() != WL_CONNECTED || mqtt.connected() || otaInProgress) return;
   unsigned long now = millis();
-  if (now - lastMqttReconnectMs < 5000) return;
+  if (lastMqttReconnectMs != 0 && (now - lastMqttReconnectMs < 3000UL)) return;
   lastMqttReconnectMs = now;
 
   mqtt.setServer(cfgMqttHost, cfgMqttPort);
@@ -2023,6 +2396,9 @@ void ensureMqttConnected() {
   lastMqttStateCode = mqtt.state();
 
   if (ok) {
+    mqttNetClient.setNoDelay(true);
+    prevMqttConnected = true;
+    mqttIsUpForCore0 = true;
     addLog("MQTT Connected to " + String(cfgMqttHost) + ":" + String(cfgMqttPort));
     mqttVerifiedOnce = true;
     serverDisconnectMs = 0;
@@ -2034,9 +2410,11 @@ void ensureMqttConnected() {
     mqtt.subscribe(topicCmdSchedule.c_str());
     mqtt.subscribe(topicCmdTime.c_str());
     mqtt.subscribe(topicCmdProxy.c_str());
+    mqtt.subscribe(topicCmdOta.c_str());
     publishTelemetry(true);
   } else {
-    String hint = (lastMqttStateCode == 5) ? " (Wrong MQTT User/Pass!)" :
+    mqttIsUpForCore0 = false;
+    String hint = (lastMqttStateCode == 5) ? " (Wrong MQTT User/Pass! Match server creds.json)" :
                   (lastMqttStateCode == -2) ? " (Server unreachable / No internet!)" : "";
     addLog("MQTT Connect Failed rc=" + String(lastMqttStateCode) + hint);
   }
@@ -2068,7 +2446,9 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"SILENTSHO_HTML(
   .btn{border:none;border-radius:8px;padding:8px 12px;font-family:Tahoma,sans-serif;font-weight:bold;font-size:12px;cursor:pointer;margin-top:6px}
   .b-ok{background:#15803d;color:#fff}
   .b-sec{background:#0369a1;color:#fff}
+  .b-off{background:#dc2626;color:#fff}
   .b-dark{background:#1e293b;color:#fff}
+  .witem{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:6px}
   .msg{padding:8px;border-radius:8px;margin-top:8px;font-size:12px;display:none}
 </style>
 </head>
@@ -2085,7 +2465,8 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"SILENTSHO_HTML(
   </div>
 
   <div class="card">
-    <h2>۱. اتصال دستگاه به مودم وای‌فای محل</h2>
+    <h2>۱. مودم‌های وای‌فای ذخیره‌شده (حداکثر ۴ شبکه + اتصال خودکار)</h2>
+    <div id="wifi-list" style="margin-bottom:10px"></div>
     <button class="btn b-sec" type="button" onclick="scanWifi()">جستجوی وای‌فای‌های اطراف</button>
     <div id="scan-list" style="margin:8px 0;font-size:12px"></div>
     <form id="wifi-form" onsubmit="saveWifi(event)">
@@ -2093,7 +2474,7 @@ const char LOCAL_HTML_PAGE[] PROGMEM = R"SILENTSHO_HTML(
         <div><label>نام وای‌فای مودم (WiFi SSID)</label><input id="wSsid" dir="ltr" required /></div>
         <div><label>رمز وای‌فای مودم (WiFi Password)</label><input id="wPass" dir="ltr" /></div>
       </div>
-      <button class="btn b-ok" type="submit">ذخیره و اتصال به وای‌فای</button>
+      <button class="btn b-ok" type="submit">افزودن / بروزرسانی و اتصال به وای‌فای</button>
       <div id="wifi-msg" class="msg"></div>
     </form>
   </div>
@@ -2134,18 +2515,40 @@ function showMsg(id, ok, text) {
   el.style.color = ok ? '#166534' : '#991b1b';
   el.textContent = text;
 }
+function renderWifiProfiles(list, activeIdx, connectedSsid) {
+  const box = document.getElementById('wifi-list');
+  if (!Array.isArray(list) || !list.length) {
+    box.innerHTML = '<div style="font-size:12px;color:#64748b">هنوز هیچ وای‌فایی ذخیره نشده است.</div>';
+    return;
+  }
+  box.innerHTML = list.map((w, idx) => {
+    const isAct = (connectedSsid && w.ssid === connectedSsid) || idx === activeIdx;
+    return '<div class="witem">' +
+      '<div><b dir="ltr">' + esc(w.ssid) + '</b> ' + (isAct ? '<span style="font-size:11px;color:#15803d;font-weight:bold">(فعال)</span>' : '') + '</div>' +
+      '<div style="display:flex;gap:6px">' +
+        '<button type="button" class="btn b-sec" style="margin:0;padding:5px 9px" onclick="useWifi(' + idx + ')">اتصال</button>' +
+        '<button type="button" class="btn b-off" style="margin:0;padding:5px 9px" onclick="delWifi(' + idx + ')">حذف</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
 async function refreshPublic() {
   try {
     const r = await fetch('/api/state');
     const d = await r.json();
+    const lanLink = (d.wifiConnected && d.staIp && d.staIp !== '0.0.0.0')
+      ? ('<a href="http://' + esc(d.staIp) + '" target="_blank" dir="ltr">http://' + esc(d.staIp) + '</a>')
+      : '';
     document.getElementById('c-hdr').innerHTML =
-      'کد یکتای ماژول: <b dir="ltr">' + esc(d.deviceId || '-') + '</b> · وای‌فای مودم: <b>' + (d.wifiConnected ? ('متصل (' + esc(d.staIp) + ')') : 'منتظر تنظیم') + '</b> · هات‌اسپات: <b dir="ltr">' + esc(d.apSsid) + '</b>';
+      'کد ماژول: <b dir="ltr">' + esc(d.deviceId || '-') + '</b> · وای‌فای: <b>' + (d.wifiConnected ? ('متصل (' + lanLink + ')') : 'منتظر اتصال') + '</b> · لینک شبکه: <code dir="ltr">http://' + esc(d.mdnsHost || ((d.deviceId || 'silentsho-01') + '.local')) + '</code> · هات‌اسپات: <b dir="ltr">' + esc(d.apSsid) + '</b>';
     document.getElementById('c-grid').innerHTML =
       '<div class="box"><div class="k">فاز ۱</div><div class="v">' + esc(d.v1) + ' V</div></div>' +
       (Number(d.phaseCount) >= 2 ? '<div class="box"><div class="k">فاز ۲</div><div class="v">' + esc(d.v2) + ' V</div></div>' : '') +
       (Number(d.phaseCount) >= 3 ? '<div class="box"><div class="k">فاز ۳</div><div class="v">' + esc(d.v3) + ' V</div></div>' : '') +
       '<div class="box"><div class="k">دمای دستگاه</div><div class="v">' + (d.sensorOk ? (esc(d.temp) + ' °C') : 'وصل نیست') + '</div></div>' +
-      '<div class="box"><div class="k">وضعیت خروجی برق</div><div class="v">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div></div>';
+      '<div class="box"><div class="k">وضعیت خروجی برق</div><div class="v">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div></div>' +
+      '<div class="box"><div class="k">ایمنی حفاظت ولتاژ</div><div class="v" style="font-size:12px">' + (d.benchTestRemSec ? ('تست رله (' + esc(d.benchTestRemSec) + 'ث)') : (d.voltLock ? 'قفل (برق خارج از بازه/قطع)' : (d.thermalLock ? 'قفل حرارتی' : 'نرمال ✅'))) + '</div></div>';
+    renderWifiProfiles(d.wifiProfiles || [], Number(d.activeWifiIdx || 0), d.staSsid || '');
     if (!cLoaded && d.cfg) {
       cLoaded = true;
       document.getElementById('wSsid').value = d.cfg.wSsid || '';
@@ -2158,21 +2561,28 @@ async function refreshPublic() {
 }
 async function scanWifi() {
   const el = document.getElementById('scan-list');
-  el.textContent = 'در حال جستجو...';
+  el.textContent = 'در حال اسکن غیرمسدودکننده وای‌فای...';
   try {
-    const r = await fetch('/api/scan');
-    const nets = await r.json();
-    el.innerHTML = '';
-    if (!nets || !nets.length) { el.textContent = 'شبکه‌ای پیدا نشد'; return; }
-    nets.forEach(n => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn b-dark';
-      btn.style.margin = '3px';
-      btn.textContent = n.ssid + ' (' + n.rssi + ')';
-      btn.addEventListener('click', () => { document.getElementById('wSsid').value = n.ssid; });
-      el.appendChild(btn);
-    });
+    for (let t = 0; t < 8; t++) {
+      const r = await fetch('/api/scan');
+      const data = await r.json();
+      const nets = Array.isArray(data) ? data : (data.nets || []);
+      if (!data.scanning || t >= 5) {
+        el.innerHTML = '';
+        if (!nets.length) { el.textContent = 'شبکه‌ای پیدا نشد'; return; }
+        nets.forEach(n => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn b-dark';
+          btn.style.margin = '3px';
+          btn.textContent = n.ssid + ' (' + n.rssi + ')';
+          btn.addEventListener('click', () => { document.getElementById('wSsid').value = n.ssid; });
+          el.appendChild(btn);
+        });
+        return;
+      }
+      await new Promise(res => setTimeout(res, 750));
+    }
   } catch (e) { el.textContent = 'خطا در اسکن'; }
 }
 async function saveWifi(e) {
@@ -2180,10 +2590,28 @@ async function saveWifi(e) {
   await fetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wSsid: document.getElementById('wSsid').value, wPass: document.getElementById('wPass').value })
+    body: JSON.stringify({ addWifi: { ssid: document.getElementById('wSsid').value, pass: document.getElementById('wPass').value } })
   });
-  showMsg('wifi-msg', true, 'ذخیره شد! دستگاه در حال اتصال به مودم شماست...');
-  setTimeout(refreshPublic, 1200);
+  showMsg('wifi-msg', true, 'به لیست مودم‌ها اضافه شد! در حال اتصال...');
+  setTimeout(refreshPublic, 1000);
+}
+async function useWifi(idx) {
+  await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ useWifiIdx: idx })
+  });
+  showMsg('wifi-msg', true, 'اتصال به مودم انتخاب‌شده آغاز شد.');
+  setTimeout(refreshPublic, 1000);
+}
+async function delWifi(idx) {
+  await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delWifiIdx: idx })
+  });
+  showMsg('wifi-msg', true, 'مودم از لیست حذف شد.');
+  setTimeout(refreshPublic, 800);
 }
 async function saveAp(e) {
   e.preventDefault();
@@ -2217,7 +2645,7 @@ setInterval(refreshPublic, 2500);
 </html>
 )SILENTSHO_HTML";
 
-// ================= ۲) کنسول مخفی نصاب/سازنده (/tech) — با لاگ کامل، MQTT و OTA =================
+// ================= ۲) کنسول مخفی نصاب/سازنده (/tech) — بدون نمایش رمز سرور + تست رله + OTA =================
 const char LOCAL_TECH_HTML_PAGE[] PROGMEM = R"SILENTSHO_TECH(
 <!doctype html>
 <html lang="fa" dir="rtl">
@@ -2245,26 +2673,32 @@ const char LOCAL_TECH_HTML_PAGE[] PROGMEM = R"SILENTSHO_TECH(
   .b-ok{background:#15803d;color:#fff}
   .b-off{background:#dc2626;color:#fff}
   .b-sec{background:#0369a1;color:#fff}
+  .b-warn{background:#d97706;color:#fff}
   .b-dark{background:#1e293b;color:#fff}
+  .witem{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;margin-bottom:6px}
   .msg{padding:8px;border-radius:8px;margin-top:8px;font-size:12px;display:none}
+  .pbar{width:100%;height:12px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:8px;display:none}
+  .pfill{height:100%;width:0%;background:#0284c7;transition:width .2s}
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>کنسول مخفی مهندسی و لاگ زنده ESP32 (<span dir="ltr">/tech</span> — مخصوص سازنده)</h1>
+    <h1>کنسول فنی و دیباگ ESP32 (<span dir="ltr">/tech</span>)</h1>
     <div id="hdr-sub" style="font-size:12px;color:#475569">در حال دریافت اطلاعات لحظه‌ای از برد...</div>
   </div>
 
   <div class="card">
-    <h2>۱. وضعیت سخت‌افزار و مقادیر خام ADC (بررسی سیم‌کشی)</h2>
+    <h2>۱. وضعیت سخت‌افزار، درایو رله و مقادیر خام ADC</h2>
     <div class="grid" id="hw-grid"></div>
     <div style="margin-top:10px">
-      <button class="btn b-ok" onclick="act('relayOn')">تست روشن کردن رله (G23)</button>
+      <button class="btn b-ok" onclick="act('relayOn')">روشن کردن رله (طبق ایمنی ولتاژ)</button>
+      <button class="btn b-warn" onclick="act('relayTest')">تست ۶۰ ثانیه‌ای رله (بدون ۲۲۰V)</button>
       <button class="btn b-off" onclick="act('relayOff')">خاموش کردن رله</button>
       <button class="btn b-sec" onclick="act('unlock')">ریست قفل‌ها</button>
       <button class="btn b-dark" onclick="act('reboot')">ریبوت ESP32</button>
     </div>
+    <div id="act-msg" class="msg"></div>
   </div>
 
   <div class="card">
@@ -2276,7 +2710,8 @@ const char LOCAL_TECH_HTML_PAGE[] PROGMEM = R"SILENTSHO_TECH(
   </div>
 
   <div class="card">
-    <h2>۳. تنظیمات وای‌فای و هات‌اسپات (ذخیره جداگانه بدون پاک شدن مقادیر)</h2>
+    <h2>۳. چند وای‌فای با Failover خودکار (تا ۴ مودم) + هات‌اسپات</h2>
+    <div id="wifi-list" style="margin-bottom:8px"></div>
     <button class="btn b-sec" type="button" onclick="scanWifi()">جستجوی وای‌فای‌های اطراف</button>
     <div id="scan-list" style="margin:8px 0;font-size:12px"></div>
     <form onsubmit="saveTechWifi(event)">
@@ -2288,37 +2723,41 @@ const char LOCAL_TECH_HTML_PAGE[] PROGMEM = R"SILENTSHO_TECH(
         <div><label>نام هات‌اسپات باکس</label><input id="apSsid" dir="ltr" maxlength="32" /></div>
         <div><label>رمز هات‌اسپات (خالی=باز | ≥۸ کاراکتر)</label><input id="apPass" dir="ltr" maxlength="64" /></div>
       </div>
-      <button class="btn b-ok" type="submit">ذخیره وای‌فای / هات‌اسپات</button>
+      <button class="btn b-ok" type="submit">افزودن/اتصال وای‌فای و ذخیره هات‌اسپات</button>
       <div id="tw-msg" class="msg"></div>
     </form>
   </div>
 
   <div class="card" style="border:2px solid #cbd5e1;background:#f8fafc;">
-    <h2>۴. پل مخفی سرور مرکزی و MQTT (این رمز پنل مشتری نیست — مربوط به سرور است!)</h2>
-    <form onsubmit="saveTechMqtt(event)">
+    <h2>۴. تنظیمات سخت‌افزاری ماژول و درایور رله (سرور مرکزی ثابت و امن است)</h2>
+    <form onsubmit="saveTechHw(event)">
       <div class="row">
-        <div><label>آی‌پی سرور مرکزی (Server IP)</label><input id="mHost" dir="ltr" /></div>
-        <div><label>پورت MQTT</label><input id="mPort" type="number" dir="ltr" /></div>
-      </div>
-      <div class="row">
-        <div><label>نام کاربری MQTT بروکر</label><input id="mUser" dir="ltr" /></div>
-        <div><label>رمز عبور MQTT بروکر</label><input id="mPass" dir="ltr" /></div>
-      </div>
-      <div class="row">
-        <div><label>کد یکتای باکس (Device ID = نام کاربری پیش‌فرض)</label><input id="devId" dir="ltr" /></div>
+        <div><label>کد یکتای باکس (Device ID / mDNS .local)</label><input id="devId" dir="ltr" /></div>
         <div><label>تعداد فاز فعال</label><select id="pCnt"><option value="1">1 فاز (G34)</option><option value="2">2 فاز (G34, G35)</option><option value="3">3 فاز (G34, G35, G32)</option></select></div>
       </div>
-      <button class="btn b-dark" type="submit">ذخیره تنظیمات پل سرور (بدون قطع وای‌فای)</button>
+      <div class="row">
+        <div>
+          <label>منطق درایو رله ۵ ولت روی GPIO23</label>
+          <select id="relLogic">
+            <option value="0">Open-Drain Hi-Z (مخصوص ماژول 2TY PNP — رفع نیمه‌روشن ماندن LED)</option>
+            <option value="1">Active-LOW Push-Pull (روشن با LOW)</option>
+            <option value="2">Active-HIGH Push-Pull (مخصوص ماژول J3Y NPN)</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn b-dark" type="submit">ذخیره تنظیمات ماژول و منطق رله</button>
       <div id="tm-msg" class="msg"></div>
     </form>
   </div>
 
   <div class="card">
-    <h2>۵. آپدیت بی‌سیم فریمور بدون کابل USB (Wireless OTA)</h2>
-    <p style="font-size:12px;color:#475569;margin:0 0 8px">از منوی Sketch → Export Compiled Binary در Arduino فایل <code>.bin</code> بسازید و اینجا آپلود کنید:</p>
-    <form method="POST" action="/update" enctype="multipart/form-data">
-      <input type="file" name="firmware" accept=".bin" required style="margin-bottom:8px" />
-      <button class="btn b-dark" type="submit">شروع آپدیت بی‌سیم (.bin)</button>
+    <h2>۵. آپدیت بی‌سیم فریمور بدون کابل USB (Wireless OTA + ArduinoOTA)</h2>
+    <p style="font-size:12px;color:#475569;margin:0 0 8px">از منوی Sketch → Export Compiled Binary در Arduino فایل <code>.bin</code> بسازید و اینجا آپلود کنید (یا از پورت شبکه ArduinoOTA استفاده نمایید):</p>
+    <form onsubmit="uploadOta(event)">
+      <input type="file" id="ota-file" accept=".bin" required style="margin-bottom:8px" />
+      <button class="btn b-dark" type="submit" id="ota-btn">شروع آپدیت بی‌سیم (.bin)</button>
+      <div class="pbar" id="ota-pbar"><div class="pfill" id="ota-pfill"></div></div>
+      <div id="ota-msg" class="msg"></div>
     </form>
   </div>
 </div>
@@ -2329,16 +2768,48 @@ let lastStateObj = null;
 function esc(v) {
   return String(v === undefined || v === null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
+function showMsg(id, ok, text) {
+  const el = document.getElementById(id);
+  el.style.display = 'block';
+  el.style.background = ok ? '#dcfce7' : '#fee2e2';
+  el.style.color = ok ? '#166534' : '#991b1b';
+  el.textContent = text;
+}
+function renderWifiProfiles(list, activeIdx, connectedSsid) {
+  const box = document.getElementById('wifi-list');
+  if (!Array.isArray(list) || !list.length) {
+    box.innerHTML = '<div style="font-size:12px;color:#64748b">وای‌فای ذخیره نشده است.</div>';
+    return;
+  }
+  box.innerHTML = list.map((w, idx) => {
+    const isAct = (connectedSsid && w.ssid === connectedSsid) || idx === activeIdx;
+    return '<div class="witem">' +
+      '<div><b dir="ltr">' + esc(w.ssid) + '</b> ' + (isAct ? '<span style="font-size:11px;color:#15803d;font-weight:bold">(فعال)</span>' : '') + '</div>' +
+      '<div style="display:flex;gap:6px">' +
+        '<button type="button" class="btn b-sec" style="margin:0;padding:5px 9px" onclick="useWifi(' + idx + ')">اتصال</button>' +
+        '<button type="button" class="btn b-off" style="margin:0;padding:5px 9px" onclick="delWifi(' + idx + ')">حذف</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+function explainMqttRc(rc) {
+  if (rc === 5) return 'rc=5 (رمز/نام MQTT در کد ESP32 با سرور یکی نیست!)';
+  if (rc === 4) return 'rc=4 (فرمت نام/رمز MQTT نامعتبر)';
+  if (rc === -2) return 'rc=-2 (سرور در دسترس نیست یا اینترنت قطع است)';
+  if (rc === -3 || rc === -4) return 'rc=' + rc + ' (وقفه ارتباط با بروکر)';
+  return 'rc=' + rc;
+}
 function copyLogs() {
   const d = lastStateObj;
   const lines = [
     '=== SilentSho Pro ESP32 Tech Report ===',
     d ? ('Uptime: ' + d.uptimeSec + 's | Reset: ' + d.resetReason + ' | Epoch: ' + (d.epoch || 0)) : '',
-    d ? ('WiFi: ' + (d.wifiConnected ? ('Connected ' + d.staIp) : 'Disconnected') + ' | MQTT: ' + (d.mqttConnected ? 'Connected' : ('rc=' + d.mqttRc))) : '',
+    d ? ('WiFi: ' + (d.wifiConnected ? ('Connected ' + d.staIp + ' (' + (d.staSsid || '') + ')') : 'Disconnected') + ' | MQTT: ' + (d.mqttConnected ? 'Connected' : explainMqttRc(d.mqttRc)) + ' | Drops: ' + (d.mqttDrops || 0)) : '',
+    d ? ('RelayMode: ' + d.relayLogicMode + ' | Relay(G23): ' + (d.relay ? 'ON' : 'OFF') + (d.benchTestRemSec ? (' | BenchTest: ' + d.benchTestRemSec + 's') : '') + (d.cmdNote ? (' | Note: ' + d.cmdNote) : '')) : '',
     d ? ('L1(G34): ' + d.v1 + 'V (ADC=' + d.mv1 + 'mV, AC=' + d.rms1 + 'mV)') : '',
     d ? ('L2(G35): ' + d.v2 + 'V (ADC=' + d.mv2 + 'mV, AC=' + d.rms2 + 'mV)') : '',
     d ? ('L3(G32): ' + d.v3 + 'V (ADC=' + d.mv3 + 'mV, AC=' + d.rms3 + 'mV)') : '',
-    d ? ('DS18B20(G4): ' + (d.sensorOk ? (d.temp + 'C') : 'NOT_FOUND') + ' | Relay(G23): ' + (d.relay ? 'ON' : 'OFF') + ' | Lock: ' + (d.voltLock ? d.voltReason : (d.thermalLock ? 'THERMAL' : 'NONE'))) : '',
+    d ? ('DS18B20(G4): ' + (d.sensorOk ? (d.temp + 'C') : 'NOT_FOUND') + ' | Lock: ' + (d.voltLock ? d.voltReason : (d.thermalLock ? 'THERMAL' : 'NONE'))) : '',
     '--- Live Logs ---',
     (d && Array.isArray(d.logs)) ? d.logs.join('\\n') : document.getElementById('log-box').textContent
   ].filter(Boolean).join('\\n');
@@ -2363,15 +2834,22 @@ async function refreshState() {
     const r = await fetch('/api/tech-state');
     const d = await r.json();
     lastStateObj = d;
+    const lanTech = (d.wifiConnected && d.staIp && d.staIp !== '0.0.0.0')
+      ? ('<a href="http://' + esc(d.staIp) + '/tech" target="_blank" dir="ltr">http://' + esc(d.staIp) + '/tech</a>')
+      : 'قطع';
+    const mqttTxt = d.mqttConnected
+      ? '<span style="color:#15803d;font-weight:bold">متصل ✅</span>'
+      : ('<span style="color:#dc2626;font-weight:bold">قطع — ' + esc(explainMqttRc(d.mqttRc)) + '</span>');
     document.getElementById('hdr-sub').innerHTML =
-      'آپ‌تایم: <b>' + esc(d.uptimeSec) + 's</b> | ریست: <b>' + esc(d.resetReason) + '</b> | وای‌فای: <b>' + (d.wifiConnected ? ('متصل (' + esc(d.staIp) + ')') : 'قطع/منتظر تنظیم') + '</b> | MQTT: <b>' + (d.mqttConnected ? 'متصل ✅' : ('قطع (rc=' + esc(d.mqttRc) + ')')) + '</b>';
+      'آپ‌تایم: <b>' + esc(d.uptimeSec) + 's</b> | وای‌فای: <b>' + (d.wifiConnected ? (esc(d.staSsid || '') + ' (' + lanTech + ')') : 'در حال تلاش بین مودم‌ها') + '</b> | مDNS: <code dir="ltr">http://' + esc(d.mdnsHost || 'silentsho-01.local') + '/tech</code> | MQTT: ' + mqttTxt + ' | قطعی‌ها: <b>' + esc(d.mqttDrops || 0) + '</b>';
     document.getElementById('hw-grid').innerHTML =
-      '<div class="box"><div class="k">فاز ۱ (G34)</div><div class="v">' + esc(d.v1) + ' V</div><div class="k">ADC خام: ' + esc(d.mv1) + ' mV | AC: ' + esc(d.rms1) + ' mV</div></div>' +
-      '<div class="box"><div class="k">فاز ۲ (G35)</div><div class="v">' + esc(d.v2) + ' V</div><div class="k">ADC خام: ' + esc(d.mv2) + ' mV | AC: ' + esc(d.rms2) + ' mV</div></div>' +
-      '<div class="box"><div class="k">فاز ۳ (G32)</div><div class="v">' + esc(d.v3) + ' V</div><div class="k">ADC خام: ' + esc(d.mv3) + ' mV | AC: ' + esc(d.rms3) + ' mV</div></div>' +
-      '<div class="box"><div class="k">سنسور دما DS18B20 (G4)</div><div class="v">' + (d.sensorOk ? (esc(d.temp) + ' °C') : 'پیدا نشد!') + '</div><div class="k">' + (d.sensorOk ? 'سالم' : 'سیم/مقاومت 4.7k چک شود') + '</div></div>' +
-      '<div class="box"><div class="k">رله (G23) و قفل</div><div class="v">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div><div class="k">' + (d.voltLock ? (esc(d.voltReason) + ' (' + esc(d.voltStableRem) + 's)') : (d.thermalLock ? 'قفل دما (نیاز به رفع ایراد)' : 'بدون قفل')) + '</div></div>' +
-      '<div class="box"><div class="k">حافظه آزاد / ماینرها</div><div class="v">' + Math.round((d.freeHeap || 0) / 1024) + ' KB</div><div class="k">ماینر: ' + esc(d.miners) + ' دستگاه</div></div>';
+      '<div class="box"><div class="k">فاز ۱ (G34)</div><div class="v">' + esc(d.v1) + ' V</div><div class="k">ADC: ' + esc(d.mv1) + ' mV | AC: ' + esc(d.rms1) + ' mV</div></div>' +
+      '<div class="box"><div class="k">فاز ۲ (G35)</div><div class="v">' + esc(d.v2) + ' V</div><div class="k">ADC: ' + esc(d.mv2) + ' mV | AC: ' + esc(d.rms2) + ' mV</div></div>' +
+      '<div class="box"><div class="k">فاز ۳ (G32)</div><div class="v">' + esc(d.v3) + ' V</div><div class="k">ADC: ' + esc(d.mv3) + ' mV | AC: ' + esc(d.rms3) + ' mV</div></div>' +
+      '<div class="box"><div class="k">سنسور دما DS18B20 (G4)</div><div class="v">' + (d.sensorOk ? (esc(d.temp) + ' °C') : 'پیدا نشد!') + '</div><div class="k">' + (d.sensorOk ? 'سالم' : 'در تست بردبرد اشکالی ندارد') + '</div></div>' +
+      '<div class="box"><div class="k">رله (G23 · حالت ' + esc(d.relayLogicMode) + ')</div><div class="v">' + (d.relay ? 'روشن ⚡' : 'خاموش ⛔') + '</div><div class="k">' + (d.benchTestRemSec ? ('تست ۶۰ث: ' + esc(d.benchTestRemSec) + 's') : (d.voltLock ? (esc(d.voltReason) + ' — تست ۶۰ثانیه را بزنید') : (d.thermalLock ? 'قفل دما' : 'بدون قفل'))) + '</div></div>' +
+      '<div class="box"><div class="k">حافظه آزاد / ماینرها</div><div class="v">' + Math.round((d.freeHeap || 0) / 1024) + ' KB</div><div class="k">ماینر: ' + esc(d.miners) + ' · ریست: ' + esc(d.resetReason || '-') + '</div></div>';
+    renderWifiProfiles(d.wifiProfiles || [], Number(d.activeWifiIdx || 0), d.staSsid || '');
     const logBox = document.getElementById('log-box');
     logBox.textContent = (d.logs || []).join('\\n') || 'لاگی نیست.';
     logBox.scrollTop = logBox.scrollHeight;
@@ -2381,74 +2859,125 @@ async function refreshState() {
       document.getElementById('wPass').value = d.cfg.wPass || '';
       document.getElementById('apSsid').value = d.cfg.apSsid || '';
       document.getElementById('apPass').value = d.cfg.apPass || '';
-      document.getElementById('mHost').value = d.cfg.mHost || '';
-      document.getElementById('mPort').value = d.cfg.mPort || 1883;
-      document.getElementById('mUser').value = d.cfg.mUser || '';
-      document.getElementById('mPass').value = d.cfg.mPass || '';
       document.getElementById('devId').value = d.cfg.devId || '';
       document.getElementById('pCnt').value = String(d.cfg.phaseCount || 3);
+      document.getElementById('relLogic').value = String(d.cfg.relayLogicMode ?? 0);
     }
   } catch (e) {}
 }
 async function act(type) {
-  await fetch('/api/action?cmd=' + encodeURIComponent(type), { method: 'POST' });
+  const r = await fetch('/api/action?cmd=' + encodeURIComponent(type), { method: 'POST' });
+  try {
+    const j = await r.json();
+    if (j && j.ok === false && j.error === 'voltLock') {
+      showMsg('act-msg', false, 'قفل ولتاژ فعال است (' + (j.reason || '') + '). برای تست بدون برق ۲۲۰ ولت دکمه نارنجی «تست ۶۰ ثانیه‌ای رله» را بزنید.');
+    } else if (type === 'relayTest') {
+      showMsg('act-msg', true, 'رله به مدت ۶۰ ثانیه در حالت تست فعال شد.');
+    }
+  } catch (e) {}
   setTimeout(refreshState, 300);
 }
 async function scanWifi() {
   const el = document.getElementById('scan-list');
-  el.textContent = 'در حال اسکن وای‌فای...';
+  el.textContent = 'در حال اسکن غیرمسدودکننده وای‌فای...';
   try {
-    const r = await fetch('/api/scan');
-    const nets = await r.json();
-    el.innerHTML = '';
-    if (!nets || !nets.length) { el.textContent = 'شبکه‌ای پیدا نشد'; return; }
-    nets.forEach(n => {
-      const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'btn b-dark'; btn.style.margin = '3px';
-      btn.textContent = n.ssid + ' (' + n.rssi + ')';
-      btn.addEventListener('click', () => { document.getElementById('wSsid').value = n.ssid; });
-      el.appendChild(btn);
-    });
+    for (let t = 0; t < 8; t++) {
+      const r = await fetch('/api/scan');
+      const data = await r.json();
+      const nets = Array.isArray(data) ? data : (data.nets || []);
+      if (!data.scanning || t >= 5) {
+        el.innerHTML = '';
+        if (!nets.length) { el.textContent = 'شبکه‌ای پیدا نشد'; return; }
+        nets.forEach(n => {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'btn b-dark'; btn.style.margin = '3px';
+          btn.textContent = n.ssid + ' (' + n.rssi + ')';
+          btn.addEventListener('click', () => { document.getElementById('wSsid').value = n.ssid; });
+          el.appendChild(btn);
+        });
+        return;
+      }
+      await new Promise(res => setTimeout(res, 750));
+    }
   } catch (e) { el.textContent = 'خطا در اسکن وای‌فای'; }
+}
+async function useWifi(idx) {
+  await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ useWifiIdx: idx }) });
+  showMsg('tw-msg', true, 'تغییر به مودم انتخاب‌شده انجام شد.');
+  setTimeout(refreshState, 900);
+}
+async function delWifi(idx) {
+  await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delWifiIdx: idx }) });
+  showMsg('tw-msg', true, 'مودم حذف شد.');
+  setTimeout(refreshState, 700);
 }
 async function saveTechWifi(e) {
   e.preventDefault();
   const apPass = document.getElementById('apPass').value;
-  const msg = document.getElementById('tw-msg');
   if (apPass.length > 0 && apPass.length < 8) {
-    msg.style.display = 'block'; msg.style.background = '#fee2e2';
-    msg.textContent = 'خطا: رمز هات‌اسپات باید خالی باشد یا حداقل ۸ کاراکتر!'; return;
+    showMsg('tw-msg', false, 'خطا: رمز هات‌اسپات باید خالی باشد یا حداقل ۸ کاراکتر!'); return;
   }
   await fetch('/api/config', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      wSsid: document.getElementById('wSsid').value,
-      wPass: document.getElementById('wPass').value,
+      addWifi: { ssid: document.getElementById('wSsid').value, pass: document.getElementById('wPass').value },
       apSsid: document.getElementById('apSsid').value,
       apPass: apPass
     })
   });
-  msg.style.display = 'block'; msg.style.background = '#dcfce7';
-  msg.textContent = 'وای‌فای / هات‌اسپات ذخیره و اعمال شد ✅';
-  setTimeout(refreshState, 1200);
+  showMsg('tw-msg', true, 'وای‌فای اضافه شد و هات‌اسپات ذخیره گردید ✅');
+  setTimeout(refreshState, 1000);
 }
-async function saveTechMqtt(e) {
+async function saveTechHw(e) {
   e.preventDefault();
-  const msg = document.getElementById('tm-msg');
   await fetch('/api/config', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      mHost: document.getElementById('mHost').value,
-      mPort: Number(document.getElementById('mPort').value || 1883),
-      mUser: document.getElementById('mUser').value,
-      mPass: document.getElementById('mPass').value,
       devId: document.getElementById('devId').value,
-      phaseCount: Number(document.getElementById('pCnt').value || 3)
+      phaseCount: Number(document.getElementById('pCnt').value || 3),
+      relayLogicMode: Number(document.getElementById('relLogic').value || 0)
     })
   });
-  msg.style.display = 'block'; msg.style.background = '#dcfce7';
-  msg.textContent = 'تنظیمات پل سرور ذخیره شد ✅ بدون قطع شدن وای‌فای مودم.';
-  setTimeout(refreshState, 1000);
+  showMsg('tm-msg', true, 'تنظیمات ماژول و منطق رله ذخیره و اعمال شد ✅');
+  setTimeout(refreshState, 900);
+}
+function uploadOta(e) {
+  e.preventDefault();
+  const fi = document.getElementById('ota-file');
+  if (!fi.files || !fi.files[0]) return;
+  const pbar = document.getElementById('ota-pbar');
+  const pfill = document.getElementById('ota-pfill');
+  const btn = document.getElementById('ota-btn');
+  pbar.style.display = 'block';
+  pfill.style.width = '0%';
+  btn.disabled = true;
+  showMsg('ota-msg', true, 'در حال ارسال فایل .bin به ESP32...');
+  const fd = new FormData();
+  fd.append('firmware', fi.files[0]);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/update', true);
+  xhr.upload.onprogress = function(ev) {
+    if (ev.lengthComputable) {
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      pfill.style.width = pct + '%';
+      showMsg('ota-msg', true, 'در حال آپلود بی‌سیم: ' + pct + '%');
+    }
+  };
+  xhr.onload = function() {
+    btn.disabled = false;
+    if (xhr.status === 200) {
+      pfill.style.width = '100%';
+      showMsg('ota-msg', true, 'آپدیت موفق! برد در حال ریستارت است، ۶ ثانیه صبر کنید...');
+      setTimeout(() => { location.reload(); }, 6500);
+    } else {
+      showMsg('ota-msg', false, 'خطا در آپدیت فریمور!');
+    }
+  };
+  xhr.onerror = function() {
+    btn.disabled = false;
+    showMsg('ota-msg', false, 'ارتباط با برد قطع شد (در صورت موفقیت تا ۶ ثانیه ریستارت می‌شود).');
+  };
+  xhr.send(fd);
 }
 refreshState();
 setInterval(refreshState, 2000);
@@ -2456,6 +2985,17 @@ setInterval(refreshState, 2000);
 </body>
 </html>
 )SILENTSHO_TECH";
+
+void appendWifiProfilesToDoc(JsonDocument& doc) {
+  JsonArray wArr = doc["wifiProfiles"].to<JsonArray>();
+  for (const auto& p : wifiProfiles) {
+    JsonObject o = wArr.add<JsonObject>();
+    o["ssid"] = p.ssid;
+  }
+  doc["activeWifiIdx"] = activeWifiIdx;
+  doc["staSsid"] = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : "";
+  doc["mdnsHost"] = String(cfgDeviceId) + ".local";
+}
 
 void setupLocalWebServer() {
   webServer.on("/", HTTP_GET, []() {
@@ -2466,7 +3006,7 @@ void setupLocalWebServer() {
     webServer.send(200, "text/html", LOCAL_TECH_HTML_PAGE);
   });
 
-  // API عمومی محرمانه مشتری (فقط وضعیت وای‌فای، ولتاژ، دما، هات‌اسپات — بدون سرور/MQTT/لاگ!)
+  // API عمومی محرمانه مشتری (بدون سرور/MQTT/مکان‌یابی)
   webServer.on("/api/state", HTTP_GET, []() {
     JsonDocument doc;
     doc["deviceId"] = cfgDeviceId;
@@ -2480,6 +3020,10 @@ void setupLocalWebServer() {
     doc["temp"] = sensorValid ? (round(currentTemp * 10.0f) / 10.0f) : -127.0f;
     doc["sensorOk"] = sensorValid;
     doc["relay"] = relayState;
+    doc["voltLock"] = voltLockout;
+    doc["thermalLock"] = thermalLockout;
+    doc["benchTestRemSec"] = getBenchTestRemSec();
+    appendWifiProfilesToDoc(doc);
 
     JsonObject c = doc["cfg"].to<JsonObject>();
     c["wSsid"] = cfgWifiSsid;
@@ -2493,7 +3037,7 @@ void setupLocalWebServer() {
     webServer.send(200, "application/json", out);
   });
 
-  // API کنسول مخفی نصاب (/tech) — با کامل‌ترین جزئیات و لاگ زنده
+  // API کنسول فنی (/tech) — بدون اطلاعات محرمانه سرور/MQTT
   webServer.on("/api/tech-state", HTTP_GET, []() {
     JsonDocument doc;
     doc["uptimeSec"] = millis() / 1000UL;
@@ -2505,6 +3049,8 @@ void setupLocalWebServer() {
     doc["apIp"] = WiFi.softAPIP().toString();
     doc["mqttConnected"] = mqtt.connected();
     doc["mqttRc"] = lastMqttStateCode;
+    doc["mqttDrops"] = mqttDropCount;
+    doc["cmdNote"] = lastCmdNote;
     doc["v1"] = round(phaseVoltages[0] * 10.0f) / 10.0f;
     doc["v2"] = round(phaseVoltages[1] * 10.0f) / 10.0f;
     doc["v3"] = round(phaseVoltages[2] * 10.0f) / 10.0f;
@@ -2517,23 +3063,23 @@ void setupLocalWebServer() {
     doc["temp"] = sensorValid ? (round(currentTemp * 10.0f) / 10.0f) : -127.0f;
     doc["sensorOk"] = sensorValid;
     doc["relay"] = relayState;
+    doc["relayLogicMode"] = relayLogicMode;
+    doc["benchTestRemSec"] = getBenchTestRemSec();
     doc["thermalLock"] = thermalLockout;
     doc["voltLock"] = voltLockout;
     doc["voltReason"] = voltLockReason;
     doc["voltStableRem"] = voltStableRemSec;
     doc["miners"] = (int)discoveredMinersCount;
+    appendWifiProfilesToDoc(doc);
 
     JsonObject c = doc["cfg"].to<JsonObject>();
     c["wSsid"] = cfgWifiSsid;
     c["wPass"] = cfgWifiPass;
     c["apSsid"] = cfgApSsid;
     c["apPass"] = cfgApPass;
-    c["mHost"] = cfgMqttHost;
-    c["mPort"] = cfgMqttPort;
-    c["mUser"] = cfgMqttUser;
-    c["mPass"] = cfgMqttPass;
     c["devId"] = cfgDeviceId;
     c["phaseCount"] = phaseCount;
+    c["relayLogicMode"] = relayLogicMode;
 
     JsonArray arr = doc["logs"].to<JsonArray>();
     if (stateMutex && xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100))) {
@@ -2549,36 +3095,39 @@ void setupLocalWebServer() {
     webServer.send(200, "application/json", out);
   });
 
+  // اسکن غیرمسدودکننده وای‌فای بدون قطع ارتباط MQTT
   webServer.on("/api/scan", HTTP_GET, []() {
-    int n = WiFi.scanNetworks();
-    JsonDocument doc;
-    JsonArray arr = doc.to<JsonArray>();
-    for (int i = 0; i < n && i < 15; i++) {
-      String s = WiFi.SSID(i);
-      if (s.length() == 0) continue;
-      JsonObject o = arr.add<JsonObject>();
-      o["ssid"] = s;
-      o["rssi"] = WiFi.RSSI(i);
-    }
-    WiFi.scanDelete();
-    String out;
-    serializeJson(doc, out);
+    startAsyncWifiScan(true);
+    serviceAsyncWifiScan();
+    String out = "{\\"scanning\\":" + String(wifiScanInProgress ? "true" : "false") + ",\\"nets\\":" + cachedWifiScanJson + "}";
     webServer.send(200, "application/json", out);
   });
 
   webServer.on("/api/action", HTTP_POST, []() {
     String cmd = webServer.arg("cmd");
-    if (cmd == "relayOn") {
+    if (cmd == "relayTest") {
       if (clearThermalLockout(false)) {
         manualOffOverride = false;
-        voltLockout = false;
-        voltLockReason = "";
+        saveFlag("manOff", false);
+        relayBenchTestUntilMs = millis() + 60000UL;
+        setRelay(true, false);
+        addLog("Relay 60s Bench Test Started from /tech Console");
+      }
+    } else if (cmd == "relayOn") {
+      if (voltLockout && !isBenchTestActive()) {
+        addLog("Refused /tech Relay ON: VoltLock (" + voltLockReason + ")");
+        webServer.send(200, "application/json", "{\\"ok\\":false,\\"error\\":\\"voltLock\\",\\"reason\\":\\"" + voltLockReason + "\\"}");
+        return;
+      }
+      if (clearThermalLockout(false)) {
+        manualOffOverride = false;
         voltWasAutoCut = false;
         saveFlag("manOff", false);
         saveFlag("vAutoCut", false);
         setRelay(true, true);
       }
     } else if (cmd == "relayOff") {
+      relayBenchTestUntilMs = 0;
       manualOffOverride = true;
       voltWasAutoCut = false;
       saveFlag("manOff", true);
@@ -2609,22 +3158,48 @@ void setupLocalWebServer() {
     }
     bool wifiChanged = false;
     bool apChanged = false;
-    bool mqttChanged = false;
+    bool devChanged = false;
 
-    if (doc["wSsid"].is<const char*>()) {
+    if (doc["addWifi"].is<JsonObject>()) {
+      String ws = doc["addWifi"]["ssid"] | "";
+      String wp = doc["addWifi"]["pass"] | "";
+      ws.trim();
+      if (ws.length() > 0) {
+        upsertWifiProfile(ws, wp, true);
+        wifiChanged = true;
+      }
+    } else if (doc["wSsid"].is<const char*>()) {
       String ws = doc["wSsid"].as<String>();
-      if (strcmp(cfgWifiSsid, ws.c_str()) != 0) {
-        strlcpy(cfgWifiSsid, ws.c_str(), sizeof(cfgWifiSsid));
+      String wp = doc["wPass"] | "";
+      ws.trim();
+      if (ws.length() > 0) {
+        upsertWifiProfile(ws, wp, true);
         wifiChanged = true;
       }
     }
-    if (doc["wPass"].is<const char*>()) {
-      String wp = doc["wPass"].as<String>();
-      if (wp.length() > 0 && strcmp(cfgWifiPass, wp.c_str()) != 0) {
-        strlcpy(cfgWifiPass, wp.c_str(), sizeof(cfgWifiPass));
+
+    if (doc["useWifiIdx"].is<int>()) {
+      int idx = (int)doc["useWifiIdx"];
+      if (idx >= 0 && idx < (int)wifiProfiles.size()) {
+        activeWifiIdx = idx;
+        syncActiveWifiChars();
         wifiChanged = true;
       }
     }
+
+    if (doc["delWifiIdx"].is<int>()) {
+      int idx = (int)doc["delWifiIdx"];
+      bool wasActive = (idx == activeWifiIdx);
+      if (removeWifiProfileByIndex(idx)) {
+        if (wifiProfiles.empty()) {
+          WiFi.disconnect(false);
+          mqtt.disconnect();
+        } else if (wasActive) {
+          wifiChanged = true;
+        }
+      }
+    }
+
     if (doc["apSsid"].is<const char*>()) {
       String apS = doc["apSsid"].as<String>();
       apS.trim();
@@ -2643,57 +3218,53 @@ void setupLocalWebServer() {
         apChanged = true;
       }
     }
-    if (doc["mHost"].is<const char*>()) {
-      String mh = doc["mHost"].as<String>();
-      if (strcmp(cfgMqttHost, mh.c_str()) != 0) { strlcpy(cfgMqttHost, mh.c_str(), sizeof(cfgMqttHost)); mqttChanged = true; }
-    }
-    if (doc["mPort"].is<int>()) {
-      uint16_t mp = (uint16_t)constrain((int)doc["mPort"], 1, 65535);
-      if (cfgMqttPort != mp) { cfgMqttPort = mp; mqttChanged = true; }
-    }
-    if (doc["mUser"].is<const char*>()) {
-      String mu = doc["mUser"].as<String>();
-      if (strcmp(cfgMqttUser, mu.c_str()) != 0) { strlcpy(cfgMqttUser, mu.c_str(), sizeof(cfgMqttUser)); mqttChanged = true; }
-    }
-    if (doc["mPass"].is<const char*>()) {
-      String mpw = doc["mPass"].as<String>();
-      if (strcmp(cfgMqttPass, mpw.c_str()) != 0) { strlcpy(cfgMqttPass, mpw.c_str(), sizeof(cfgMqttPass)); mqttChanged = true; }
-    }
     if (doc["devId"].is<const char*>()) {
       String di = doc["devId"].as<String>();
-      if (di.length() > 0 && strcmp(cfgDeviceId, di.c_str()) != 0) { strlcpy(cfgDeviceId, di.c_str(), sizeof(cfgDeviceId)); mqttChanged = true; }
+      di.trim();
+      if (di.length() > 0 && strcmp(cfgDeviceId, di.c_str()) != 0) {
+        strlcpy(cfgDeviceId, di.c_str(), sizeof(cfgDeviceId));
+        devChanged = true;
+      }
     }
     if (doc["phaseCount"].is<int>()) phaseCount = (uint8_t)constrain((int)doc["phaseCount"], 1, 3);
+    if (doc["relayLogicMode"].is<int>()) {
+      relayLogicMode = (uint8_t)constrain((int)doc["relayLogicMode"], 0, 2);
+      applyRelayPin(relayState);
+      addLog("Relay Logic Mode set to: " + String(relayLogicMode));
+    }
 
     saveSettings();
     if (apChanged) {
       applySoftApConfig();
       publishTelemetry(true);
     }
-    if (mqttChanged) {
+    if (devChanged) {
       refreshTopics();
+      mdnsStarted = false;
       mqtt.disconnect();
-      addLog("MQTT/Server Config Saved! Reconnecting MQTT...");
+      addLog("Device ID Updated -> Refreshing mDNS & MQTT");
     }
     if (wifiChanged && strlen(cfgWifiSsid) > 0) {
       wifiFailAttempts = 0;
       lastWifiAttemptMs = 0;
       firstLocationSent = false;
       lastLocationCheckinMs = 0;
+      mdnsStarted = false;
       mqtt.disconnect();
-      addLog("WiFi Credentials Saved! Connecting to " + String(cfgWifiSsid));
+      addLog("WiFi Profile Applied -> Connecting to " + String(cfgWifiSsid));
       WiFi.disconnect(false);
-      WiFi.begin(cfgWifiSsid, cfgWifiPass);
+      WiFi.setHostname((const char*)cfgDeviceId);
+      WiFi.begin((const char*)cfgWifiSsid, (const char*)cfgWifiPass);
     }
+    publishTelemetry(true);
     webServer.send(200, "application/json", "{\\"ok\\":true}");
   });
 
   // مسیر آپدیت بی‌سیم (OTA) از مرورگر
   webServer.on("/update", HTTP_POST, []() {
     bool ok = !Update.hasError();
-    webServer.send(200, "text/html; charset=utf-8",
-      ok ? "<h3>آپدیت بی‌سیم موفق! برد ریستارت می‌شود...</h3><script>setTimeout(()=>location.href='/tech',4000)</script>"
-         : "<h3>خطا در آپدیت فریمور!</h3>");
+    otaInProgress = false;
+    webServer.send(ok ? 200 : 500, "application/json", ok ? "{\\"ok\\":true}" : "{\\"ok\\":false}");
     if (ok) {
       delay(400);
       ESP.restart();
@@ -2701,13 +3272,17 @@ void setupLocalWebServer() {
   }, []() {
     HTTPUpload& upload = webServer.upload();
     if (upload.status == UPLOAD_FILE_START) {
+      otaInProgress = true;
       addLog("Wireless OTA Started: " + upload.filename);
       Update.begin(UPDATE_SIZE_UNKNOWN);
     } else if (upload.status == UPLOAD_FILE_WRITE) {
       Update.write(upload.buf, upload.currentSize);
     } else if (upload.status == UPLOAD_FILE_END) {
       if (Update.end(true)) addLog("Wireless OTA Success! Size=" + String(upload.totalSize));
-      else addLog("Wireless OTA Failed: " + String(Update.errorString()));
+      else {
+        otaInProgress = false;
+        addLog("Wireless OTA Failed: " + String(Update.errorString()));
+      }
     }
   });
 
@@ -2719,10 +3294,9 @@ bool isResetButtonPressed() {
   return (digitalRead(BTN_BOOT_PIN) == LOW) || (digitalRead(BTN_PORTAL_PIN) == LOW);
 }
 
-// ================= Setup & Main Loop (کاملاً غیرمسدودکننده!) =================
+// ================= Setup & Main Loop (کاملاً غیرمسدودکننده روی هسته ۱!) =================
 void setup() {
-  pinMode(RELAY_PIN, OUTPUT);
-  digitalWrite(RELAY_PIN, RELAY_OFF);
+  applyRelayPin(false);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LED_ON);
   pinMode(BTN_BOOT_PIN, INPUT_PULLUP);
@@ -2732,22 +3306,25 @@ void setup() {
   delay(200);
   stateMutex = xSemaphoreCreateMutex();
   proxyQueue = xQueueCreate(8, sizeof(ProxyJob*));
-  addLog("=== SilentSho Pro v6 Booting ===");
+  addLog("=== SilentSho Pro v8 Booting ===");
   addLog("Reset Reason: " + getResetReasonText());
 
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
 
   loadSettings();
-  addLog("DeviceID: " + String(cfgDeviceId) + " | Phases: " + String(phaseCount) + " | MQTT: " + String(cfgMqttHost) + ":" + String(cfgMqttPort));
+  addLog("DeviceID: " + String(cfgDeviceId) + " | Phases: " + String(phaseCount) + " | RelayMode: " + String(relayLogicMode));
 
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   applySoftApConfig();
 
   setupLocalWebServer();
 
-  mqtt.setBufferSize(8192);
+  mqtt.setBufferSize(16384);
+  mqtt.setKeepAlive(15);
+  mqtt.setSocketTimeout(3);
   mqtt.setCallback(onMqttMessage);
 
   // موتور اسکن ماینرها، تله‌متری عمیق و تانل پروکسی وب ماینر روی هسته ۰
@@ -2758,8 +3335,32 @@ void setup() {
 void loop() {
   webServer.handleClient();
   serviceLed();
+  serviceAsyncWifiScan();
 
-  // نگه‌داشتن ۳ ثانیه دکمه BOOT = پاک کردن وای‌فای مودم | ۷ ثانیه = ریست نام و رمز هات‌اسپات به پیش‌فرض باز
+  if (arduinoOtaStarted) {
+    ArduinoOTA.handle();
+  }
+
+  // اجرای آپدیت از سرور مرکزی در لوپ اصلی هسته ۱
+  if (pendingOtaUrl.length() > 0 && !otaInProgress) {
+    String urlCopy = pendingOtaUrl;
+    String md5Copy = pendingOtaMd5;
+    pendingOtaUrl = "";
+    pendingOtaMd5 = "";
+    performRemoteServerOta(urlCopy, md5Copy);
+  }
+
+  // پایان خودکار تست ۶۰ ثانیه‌ای رله
+  if (relayBenchTestUntilMs > 0 && (long)(millis() - relayBenchTestUntilMs) >= 0) {
+    relayBenchTestUntilMs = 0;
+    addLog("Relay 60s Bench Test Ended");
+    if (voltLockout || manualOffOverride || schedForcesOff) {
+      setRelay(false, false);
+    }
+    publishTelemetry(true);
+  }
+
+  // نگه‌داشتن ۳ ثانیه دکمه BOOT = پاک کردن لیست وای‌فای‌ها | ۷ ثانیه = ریست نام و رمز هات‌اسپات
   if (isResetButtonPressed()) {
     delay(40);
     if (isResetButtonPressed()) {
@@ -2771,22 +3372,24 @@ void loop() {
       }
       unsigned long held = millis() - tHold;
       if (held >= 6500) {
-        cfgWifiSsid[0] = '\\0';
-        cfgWifiPass[0] = '\\0';
+        wifiProfiles.clear();
+        activeWifiIdx = 0;
+        syncActiveWifiChars();
         strlcpy(cfgApSsid, DEFAULT_AP_SSID, sizeof(cfgApSsid));
         cfgApPass[0] = '\\0';
         saveSettings();
         applySoftApConfig();
         WiFi.disconnect(false);
         mqtt.disconnect();
-        addLog("[BTN RESET 7s] WiFi + Custom Hotspot Reset to SilentSho-Pro-Setup (Open)!");
+        addLog("[BTN RESET 7s] WiFi + Hotspot Reset to SilentSho-Pro-Setup (Open)!");
       } else if (held >= 2500) {
-        cfgWifiSsid[0] = '\\0';
-        cfgWifiPass[0] = '\\0';
+        wifiProfiles.clear();
+        activeWifiIdx = 0;
+        syncActiveWifiChars();
         saveSettings();
         WiFi.disconnect(false);
         mqtt.disconnect();
-        addLog("[BTN RESET 3s] Station WiFi cleared! Connect to Hotspot: " + String(cfgApSsid));
+        addLog("[BTN RESET 3s] Saved WiFi Profiles Cleared! Connect to Hotspot: " + String(cfgApSsid));
       }
     }
   }
@@ -2797,6 +3400,21 @@ void loop() {
   serviceWifiSta();
   ensureMqttConnected();
   mqtt.loop();
+  {
+    bool nowMqttUp = mqtt.connected();
+    mqttIsUpForCore0 = nowMqttUp;
+    if (prevMqttConnected && !nowMqttUp) {
+      mqttDropCount++;
+      lastMqttStateCode = mqtt.state();
+      addLog("MQTT Connection Dropped! rc=" + String(lastMqttStateCode) + " | Drop#" + String(mqttDropCount));
+    }
+    prevMqttConnected = nowMqttUp;
+  }
+
+  if (pendingMinersMqttPublish && mqtt.connected() && !otaInProgress) {
+    pendingMinersMqttPublish = false;
+    publishMinersJson();
+  }
 
   if (mqttVerifiedOnce && !startupApplied) {
     bool wantOn = (powerMode == 1) || (powerMode == 2 && savedRelayMemory);

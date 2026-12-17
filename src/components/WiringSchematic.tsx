@@ -82,15 +82,15 @@ const TARGET_INFO: Record<HighlightTarget, TargetMeta> = {
   },
   relay: {
     title: 'ماژول رله 5V (JQC3F-05VDC-C)',
-    summary: 'VCC به 5V، GND به GND، پایه IN به G23 (با مقاومت اختیاری 4.7kΩ به GND). کنتاکت COM و NO بویین A1/A2 کنتاکتور را فرمان می‌دهند.',
+    summary: 'پایه COM به‌صورت داخلی روی مس برد از L1* تغذیه می‌شود و خروجی NO پس از عبور از اسنابر داخلی به ترمینال A1 می‌رود. حالت تحریک (Hi-Z 2TY / Active-LOW / Active-HIGH) از /tech قابل انتخاب است.',
   },
   contactor: {
     title: 'کنتاکتور صنعتی برق اصلی ماینرها',
-    summary: 'بویین A1/A2 توسط رله آبی تغذیه می‌شود و کنتاکت‌های قدرت (۱ تا ۳ فاز) برق اصلی ماینرها را ایمن قطع و وصل می‌کنند.',
+    summary: 'فقط ۲ سیم A1/A2 از ترمینال CONTACTOR به بوبین کنتاکتور می‌روند (اسنابر 104K + 100Ω + 14D431K موازی A1/A2 روی برد لحیم شده است).',
   },
   esp32: {
     title: 'برد مرکزی ESP-WROOM-32 (CP2102 38-Pin)',
-    summary: 'مغز سیستم: خواندن ADC1 (پین‌های G34, G35, G32)، سنسور دما (G4)، فرمان رله (G23)، چراغ وضعیت (G2) و ارتباط وای‌فای با سرور MQTT.',
+    summary: 'مغز سیستم: خواندن ADC1 (پین‌های G34, G35, G32)، سنسور دما (G4)، فرمان رله (G23)، چراغ وضعیت (G2) و ارتباط وای‌فای چندشبکه با سرور MQTT.',
   },
 };
 
@@ -241,7 +241,7 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
               نقشه تعاملی سیم‌کشی سخت‌افزار SilentSho Pro
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              مبتنی بر قطعات واقعی شما: ESP32 CP2102 38-Pin · ۳ ماژول ZMPT101B · رله JQC3F · سنسور DS18B20 · فقط مقاومت 4.7kΩ · خازن 1000µF
+              برد یونیورسال تک‌مدل (قابل استفاده برای تک‌فاز تا سه‌فاز بدون نیاز به نقشه جدا): ۳ ترمینال ساده (5V IN · AC IN · CONTACTOR A1/A2) و سیم‌کشی داخلی L1*→COM و اسنابر روی برد
             </p>
           </div>
 
@@ -1012,23 +1012,27 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
                 style={groupStyle(['contactor', 'relay'])}
                 filter={isSelected('contactor') ? 'url(#activeGlow)' : undefined}
               >
-                {/* Relay NO -> Contactor A1 */}
-                <path d="M 205 366 L 146 366 L 146 570 L 210 570" fill="none" stroke="#dc2626" strokeWidth={isSelected('contactor') || isSelected('relay') ? 3.8 : 2.6} />
-                {/* Relay COM <- Live L1 */}
-                <path d="M 205 396 L 106 396 L 106 476 L 78 476" fill="none" stroke="#d97706" strokeWidth={isSelected('contactor') || isSelected('relay') ? 3.8 : 2.6} />
-                <text x="72" y="480" textAnchor="end" fill="#b45309" fontSize="10.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">L1 (Fuse)</text>
+                {/* Relay NO -> Internal Snubber -> Contactor A1 */}
+                <path d="M 205 366 L 156 366 L 156 570 L 210 570" fill="none" stroke="#dc2626" strokeWidth={isSelected('contactor') || isSelected('relay') ? 3.8 : 2.6} />
+                <rect x="116" y="454" width="82" height="28" rx="4" fill="#fff1f2" stroke="#e11d48" strokeWidth="1.4" />
+                <text x="157" y="466" textAnchor="middle" fill="#9f1239" fontSize="8" fontWeight="700" fontFamily="JetBrains Mono, monospace">SNUBBER داخلی</text>
+                <text x="157" y="477" textAnchor="middle" fill="#be123c" fontSize="7.2" fontFamily="JetBrains Mono, monospace">104K+100R+MOV</text>
+                {/* Relay COM <- Internal PCB L1* */}
+                <path d="M 205 396 L 98 396 L 98 476 L 78 476" fill="none" stroke="#d97706" strokeWidth={isSelected('contactor') || isSelected('relay') ? 3.8 : 2.6} />
+                <text x="72" y="474" textAnchor="end" fill="#b45309" fontSize="9.8" fontWeight="700" fontFamily="JetBrains Mono, monospace">L1* (داخلی</text>
+                <text x="72" y="486" textAnchor="end" fill="#b45309" fontSize="8.8" fontFamily="JetBrains Mono, monospace">مشترک با COM)</text>
 
                 <rect x="45" y="496" width="355" height="172" rx="10" fill="#f8fafc" stroke={isSelected('contactor') ? '#0284c7' : '#334155'} strokeWidth={isSelected('contactor') ? 3 : 2.2} />
                 <text x="222" y="524" textAnchor="middle" fill="#0f172a" fontSize="13" fontWeight="700">
-                  Contactor ({spec.activeZmptCount}P · 25A-63A)
+                  Contactor ({spec.activeZmptCount}P · ترمینال A1/A2 برد)
                 </text>
                 <text x="222" y="542" textAnchor="middle" fill="#475569" fontSize="10.5">
-                  Main Miner Load Switch (Coil 220VAC A1/A2)
+                  Main Miner Load Switch · A1/A2 از روی برد می‌آیند
                 </text>
 
                 <rect x="208" y="558" width="172" height="30" rx="4" fill="#e2e8f0" stroke="#64748b" />
-                <text x="218" y="577" fill="#dc2626" fontSize="10.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">A1 (Coil)</text>
-                <text x="370" y="577" textAnchor="end" fill="#0f172a" fontSize="10.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">A2 (Neutral)</text>
+                <text x="218" y="577" fill="#dc2626" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">A1 (NO+Snub)</text>
+                <text x="370" y="577" textAnchor="end" fill="#0f172a" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">A2 (N* داخلی)</text>
 
                 <g fontFamily="JetBrains Mono, monospace" fontSize="11" fontWeight="700">
                   <rect x="70" y="604" width="94" height="46" rx="4" fill="#fef3c7" stroke="#d97706" />

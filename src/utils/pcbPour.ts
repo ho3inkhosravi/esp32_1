@@ -22,7 +22,7 @@ export interface PcbKeepoutZone {
 }
 
 const isHvCopperNet = (net: string): boolean =>
-  net.startsWith('SNUB_') || /^ZMPT\d+_[LN]$/.test(net) || net === 'REL_NO' || net === 'REL_COM' || net === 'REL_NC';
+  net.startsWith('AC_') || net.startsWith('SNUB_') || /^ZMPT\d+_[LN]$/.test(net) || net === 'REL_NO' || net === 'REL_COM' || net === 'REL_NC';
 
 function signedAreaRing(ring: [number, number][]): number {
   let area = 0;
@@ -303,7 +303,7 @@ export function buildBottomGroundPour(
 
   // 3. Bottom 220V AC Screw Terminal Bay (computed dynamically from ZMPT L/N, Relay NO/COM/NC, and COIL/SNUB pads/terminals, keeping LV conn-5v grounded)
   const hvTermComps = design.components.filter(
-    (c) => c.id.startsWith('conn-ac-') || c.id === 'conn-relay-out' || c.id === 'conn-snubber'
+    (c) => c.id === 'conn-ac-in' || c.id === 'conn-contactor-out' || c.id.startsWith('conn-ac-') || c.id === 'conn-relay-out' || c.id === 'conn-snubber'
   );
   const hvTermPads = design.pads.filter((p) => isHvCopperNet(p.net) && !p.net.startsWith('SNUB_'));
   const termMinX = hvTermComps.length > 0
