@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FirmwareConfig, generateEsp32Firmware } from '../utils/firmwareGenerator';
+import { BleStackMode, FirmwareConfig, generateEsp32Firmware } from '../utils/firmwareGenerator';
 import { PhaseMode, VoltageSenseMode, getPhaseLabel } from '../utils/wiringModel';
 import { Check, Copy, Cpu, Download, Network, RefreshCw, Shield, Terminal } from 'lucide-react';
 
@@ -30,8 +30,12 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
   phaseMode,
   voltageSenseMode,
 }) => {
-  const [deviceId, setDeviceId] = useState('silentsho-01');
-  const [relayLogicMode, setRelayLogicMode] = useState<0 | 1 | 2>(0);
+  const [deviceId, setDeviceId] = useState('AUTO');
+  const [bleMode, setBleMode] = useState<BleStackMode>('off');
+  const [blePin, setBlePin] = useState('123456');
+  const [enableRfRemote, setEnableRfRemote] = useState(true);
+  const [rfRxPin, setRfRxPin] = useState(27);
+  const relayLogicMode: 0 | 1 | 2 = 0;
   const [copied, setCopied] = useState(false);
 
   const firmwareConfig: FirmwareConfig = {
@@ -42,13 +46,29 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
     deviceId,
     phaseMode,
     voltageSenseMode,
-    relayActiveHigh: relayLogicMode === 2,
+    relayActiveHigh: false,
     relayLogicMode,
+    bleMode,
+    blePin,
+    enableRfRemote,
+    rfRxPin,
   };
 
   const firmwareCode = useMemo(
     () => generateEsp32Firmware(firmwareConfig),
-    [serverIp, mqttPort, mqttUser, mqttPass, deviceId, phaseMode, voltageSenseMode, relayLogicMode]
+    [
+      serverIp,
+      mqttPort,
+      mqttUser,
+      mqttPass,
+      deviceId,
+      phaseMode,
+      voltageSenseMode,
+      bleMode,
+      blePin,
+      enableRfRemote,
+      rfRxPin,
+    ]
   );
 
   const handleCopy = async () => {
@@ -78,6 +98,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
     'ArduinoJson (by Benoit Blanchon — نسخه 7)',
     'OneWire (by Jim Studt / Paul Stoffregen)',
     'DallasTemperature (by Miles Burton)',
+    ...(bleMode === 'nimble' ? ['NimBLE-Arduino (by h2zero — نسخه 2.x)'] : []),
   ];
 
   return (
@@ -88,11 +109,11 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           <div className="flex items-center gap-2">
             <Cpu className="w-5 h-5 text-sky-700" />
             <h1 className="text-xl font-bold text-slate-900">
-              کد کامل ESP32 تجاری (نسخه ۹ — ارتباط همیشه-آنلاین سرور، عیب‌یاب MQTT، درایور Hi-Z 2TY رله، تست ۶۰ ثانیه‌ای و OTA دوگانه)
+              کد واحد ESP32 تجاری (<span className="inline-block font-mono text-lg" dir="ltr">v9.10</span> — اصلاح تبلیغ بلوتوث <span className="inline-block font-mono text-lg" dir="ltr">NimBLE</span> + ریموت <span className="inline-block font-mono text-lg" dir="ltr">RF 433MHz</span> + تونل <span className="inline-block font-mono text-lg" dir="ltr">TCP 1884</span>)
             </h1>
           </div>
           <p className="text-sm text-slate-600 mt-1 leading-7">
-            نسخه ۹ با پایداری حداکثری اتصال به سرور (آزادسازی سوکت اسکن ماینر هر ۳ دقیقه + توقف خودکار اسکن هنگام قطعی، قفل Mutex برای کش اسکن وای‌فای، زمان اتصال ۱۲ ثانیه‌ای در سیگنال ضعیف، <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">TCP NoDelay</code> و ثبت شمارنده قطعی‌ها در <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">/tech</code> با ترجمه دقیق خطای <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">rc=</code>)، درایور رله <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">Open-Drain Hi-Z 2TY</code>، تست ۶۰ ثانیه‌ای بدون ۲۲۰V، تا ۴ وای‌فای با حذف و OTA دوگانه.
+            <strong>یک کد واحد برای همه ماژول‌ها:</strong> دقیقاً همین فایل <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">.ino</code> / <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">.ino.bin</code> را روی هر تعداد برد <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">ESP32</code> فلش کنید؛ در حالت پیش‌فرض <code className="font-mono bg-emerald-50 border border-emerald-200 px-1 rounded" dir="ltr">AUTO</code>، هر برد از روی <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">eFuse MAC</code> خودکار یک شناسه یکتا (<code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">silentsho-xxxxxx</code>) و هات‌اسپات اختصاصی (<code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">SilentSho-XXXXXX</code>) می‌سازد و در سرور هم خودکار ثبت و اکانت مشتری‌اش ساخته می‌شود.
           </p>
         </div>
 
@@ -128,14 +149,13 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           </span>
         </div>
 
-        <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-xs text-amber-950 leading-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-xs text-amber-950 leading-6 space-y-1.5">
           <div>
-            <strong>نکته حیاتی برای سرورِ قبلاً نصب‌شده ({serverIp}):</strong> اگر سرور را قبلاً نصب کرده‌اید، حتماً قبل از دانلود کد، رمز فعلی سرور را با دستور{' '}
-            <code className="font-mono bg-white border border-amber-300 px-1.5 py-0.5 rounded" dir="ltr">
-              cat /opt/silentsho-server/creds.json
-            </code>{' '}
-            در PuTTY ببینید و دقیقاً در کادر <strong>«رمز عبور MQTT»</strong> زیر وارد کنید (در غیر این صورت برد خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">rc=5</code> گرفته و به سرور وصل نمی‌شود!).
+            <strong>نکته حیاتی برای سرورِ قبلاً نصب‌شده ({serverIp}):</strong> رمز MQTT سرور را در PuTTY ببینید و دقیقاً در کادر <strong>«رمز عبور MQTT»</strong> زیر وارد کنید (در غیر این صورت برد خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">rc=5</code> می‌گیرد). همچنین اگر خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">rc=-2 / TCP Failed</code> دیدید، فعال‌بودن سرویس <code className="font-mono bg-white px-1 rounded" dir="ltr">mosquitto</code> و باز بودن پورت <code className="font-mono bg-white px-1 rounded" dir="ltr">1883</code> را با این دستور چک کنید:
           </div>
+          <code className="block font-mono bg-white border border-amber-300 px-2 py-1 rounded text-[11px] overflow-x-auto" dir="ltr">
+            cat /opt/silentsho-server/creds.json &amp;&amp; systemctl is-active mosquitto &amp;&amp; ss -tlnp | grep -E "1883|3000"
+          </code>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -207,55 +227,138 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           </div>
 
           <div>
-            <label htmlFor="fw-device-id" className="block text-xs font-semibold text-slate-700 mb-1">
-              شناسه یکتای دستگاه
-            </label>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label htmlFor="fw-device-id" className="block text-xs font-semibold text-slate-700">
+                شناسه دستگاه (توصیه: AUTO)
+              </label>
+              {deviceId.trim().toUpperCase() !== 'AUTO' && (
+                <button
+                  type="button"
+                  onClick={() => setDeviceId('AUTO')}
+                  className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded cursor-pointer hover:bg-emerald-100"
+                >
+                  برگشت به خودکار
+                </button>
+              )}
+            </div>
             <input
               id="fw-device-id"
               type="text"
               dir="ltr"
               value={deviceId}
+              placeholder="AUTO"
               onChange={(e) => setDeviceId(e.target.value)}
-              className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
+              className="w-full px-3 py-2 text-xs font-mono bg-emerald-50 border border-emerald-300 rounded-lg text-emerald-950 font-semibold"
             />
+            <p className="text-[10px] text-slate-500 mt-1 leading-4">
+              حالت <code className="font-mono" dir="ltr">AUTO</code>: یک کد واحد برای همه بردها (مهاجرت خودکار از <code className="font-mono" dir="ltr">silentsho-01</code>).
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100">
-          <span className="text-xs font-semibold text-slate-700">درایور پیش‌فرض رله آبی JQC3F (قابل تغییر زنده از پنل سرور و <span dir="ltr">/tech</span>):</span>
-          <button
-            type="button"
-            onClick={() => setRelayLogicMode(0)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-              relayLogicMode === 0
-                ? 'bg-emerald-700 text-white border-emerald-700'
-                : 'bg-slate-50 text-slate-700 border-slate-300'
-            }`}
-          >
-            Open-Drain Hi-Z 2TY (پیش‌فرض ماژول ۵V PNP)
-          </button>
-          <button
-            type="button"
-            onClick={() => setRelayLogicMode(1)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-              relayLogicMode === 1
-                ? 'bg-emerald-700 text-white border-emerald-700'
-                : 'bg-slate-50 text-slate-700 border-slate-300'
-            }`}
-          >
-            Active-LOW (با LOW روشن، HIGH=3.3V خاموش)
-          </button>
-          <button
-            type="button"
-            onClick={() => setRelayLogicMode(2)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md border cursor-pointer ${
-              relayLogicMode === 2
-                ? 'bg-emerald-700 text-white border-emerald-700'
-                : 'bg-slate-50 text-slate-700 border-slate-300'
-            }`}
-          >
-            Active-HIGH (برای رله NPN)
-          </button>
+        {/* Wireless Local Control: Bluetooth Phone (BLE) + RF 433MHz Remote */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+          <div className="bg-sky-50/70 border border-sky-200 rounded-lg p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="fw-ble-mode" className="text-xs font-bold text-sky-950">
+                حالت بلوتوث گوشی (BLE · Nordic UART):
+              </label>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                  bleMode === 'bluedroid'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                }`}
+                dir="ltr"
+              >
+                {bleMode === 'off'
+                  ? '~1.25 MB / 1.9 MB (63%)'
+                  : bleMode === 'nimble'
+                    ? '~1.48 MB / 1.9 MB (75%)'
+                    : '~2.01 MB (102% — No OTA!)'}
+              </span>
+            </div>
+            <select
+              id="fw-ble-mode"
+              value={bleMode}
+              onChange={(e) => setBleMode(e.target.value as BleStackMode)}
+              className="w-full px-2.5 py-1.5 text-xs font-semibold bg-white border border-sky-300 rounded-lg text-slate-900"
+            >
+              <option value="off">بدون بلوتوث (پیشنهادی · ~1.25 MB · آماده آپلود + اپ PWA اندروید و آیفون)</option>
+              <option value="nimble">بلوتوث سبک NimBLE (~1.48 MB · با OTA · نیازمند نصب NimBLE-Arduino 2.x)</option>
+              <option value="bluedroid">بلوتوث سنگین Bluedroid (~2.01 MB · فقط روی Huge APP 3MB بدون OTA)</option>
+            </select>
+            <p className="text-[11px] text-slate-700 leading-5">
+              دلیل خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">2010303 / 1966080 (102%)</code> سنگینی Bluedroid بود. در <strong className="font-mono" dir="ltr">v9.10</strong> سرریز بسته تبلیغاتی ۳۱ بایتی بلوتوث (<code className="font-mono bg-white px-1 rounded" dir="ltr">advData + scanResp</code>) هم در NimBLE و هم در Bluedroid برطرف شد. <strong>نکته بسیار مهم:</strong> نام <code className="font-mono bg-white px-1 rounded" dir="ltr">SilentSho-BLE-XXXXXX</code> در تنظیمات عادی بلوتوث گوشی یا لپ‌تاپ دیده <strong>نمی‌شود</strong>؛ برای اتصال مستقیم از اپ <strong>nRF Connect</strong> یا <strong>Serial Bluetooth Terminal (تب Bluetooth LE)</strong> یا مرورگر Chrome روی <strong>HTTPS</strong> استفاده کنید.
+            </p>
+            <div className="flex items-center gap-2">
+              <label htmlFor="fw-ble-pin" className="text-[11px] font-semibold text-slate-700 shrink-0">
+                PIN پیش‌فرض بلوتوث:
+              </label>
+              <input
+                id="fw-ble-pin"
+                type="text"
+                dir="ltr"
+                value={blePin}
+                disabled={bleMode === 'off'}
+                onChange={(e) => setBlePin(e.target.value)}
+                placeholder="123456"
+                className="w-36 px-2.5 py-1 text-xs font-mono bg-white border border-sky-300 rounded disabled:opacity-50"
+              />
+              <span className="text-[10px] text-slate-500">۴ تا ۱۲ حرف/عدد</span>
+            </div>
+          </div>
+
+          <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-indigo-950 cursor-pointer">
+                <input
+                  id="fw-enable-rf"
+                  type="checkbox"
+                  checked={enableRfRemote}
+                  onChange={(e) => setEnableRfRemote(e.target.checked)}
+                  className="w-4 h-4 accent-indigo-700"
+                />
+                <span>کنترل با ریموت بی‌سیم RF 433MHz (کد EV1527 / PT2262)</span>
+              </label>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-900">
+                بدون کتابخانه اضافه
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-700 leading-5">
+              ماژول گیرنده <code className="font-mono bg-white px-1 rounded" dir="ltr">RX480E / XY-MK-5V</code> را به پایه انتخابی وصل کنید (تغذیه <code className="font-mono" dir="ltr">3.3V/5V</code> و خروجی <code className="font-mono" dir="ltr">DATA</code> روی مقاومت تقسیم ولتاژ در صورت ۵V بودن). جفت‌سازی تا ۴ کد روشن و ۴ کد خاموش از بخش ۸ صفحه <code className="font-mono" dir="ltr">/tech</code> انجام می‌شود.
+            </p>
+            <div className="flex items-center gap-2">
+              <label htmlFor="fw-rf-pin" className="text-[11px] font-semibold text-slate-700 shrink-0">
+                پایه DATA گیرنده RF:
+              </label>
+              <select
+                id="fw-rf-pin"
+                dir="ltr"
+                value={rfRxPin}
+                disabled={!enableRfRemote}
+                onChange={(e) => setRfRxPin(Number(e.target.value) || 27)}
+                className="px-2.5 py-1 text-xs font-mono bg-white border border-indigo-300 rounded disabled:opacity-50"
+              >
+                <option value={27}>GPIO27 (پیشنهادی)</option>
+                <option value={26}>GPIO26</option>
+                <option value={25}>GPIO25</option>
+                <option value={14}>GPIO14</option>
+                <option value={13}>GPIO13</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+            <span>درایور تاییدشده رله آبی JQC3F روی G23:</span>
+            <code className="font-mono font-bold text-emerald-950" dir="ltr">Open-Drain Hi-Z 2TY</code>
+            <span>(تست‌شده بدون هیچ مقاومت · قطع و وصل کامل و مطمئن)</span>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            در صورت نیاز خاص به ماژول متفاوت، حالت تحریک از <span className="font-mono" dir="ltr">/tech</span> هم قابل تغییر است.
+          </span>
         </div>
       </section>
 
@@ -268,17 +371,17 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           </div>
           <ol className="list-decimal pr-5 text-xs sm:text-sm text-slate-700 space-y-1.5 leading-6">
             <li>درایور چیپ <strong>SiLabs CP210x USB to UART</strong> را روی ویندوز نصب کنید تا پورت COM ظاهر شود.</li>
-            <li>در Arduino IDE از بخش Boards Manager پکیج <strong>esp32 by Espressif Systems</strong> را نصب و برد را روی <strong>ESP32 Dev Module</strong> بگذارید.</li>
+            <li>در Arduino IDE پکیج <strong>esp32 by Espressif Systems</strong> را نصب کنید، برد را روی <strong>ESP32 Dev Module</strong>، گزینه <code className="font-mono bg-amber-50 border border-amber-300 px-1 rounded" dir="ltr">Partition Scheme</code> را روی <strong><code className="font-mono" dir="ltr">Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)</code></strong> و برای آپدیت‌های بعدی گزینه <code className="font-mono bg-rose-50 border border-rose-200 px-1 rounded" dir="ltr">Erase All Flash Before Sketch Upload</code> را روی <strong><code className="font-mono" dir="ltr">Disabled</code></strong> بگذارید تا وای‌فای و کالیبراسیون ولتاژ پاک نشوند.</li>
             <li>
-              از بخش Library Manager فقط این <strong>۴ کتابخانه</strong> را نصب کنید (کتابخانه‌های <code className="font-mono bg-slate-100 px-1 rounded">WiFi</code>، <code className="font-mono bg-slate-100 px-1 rounded">WebServer</code>، <code className="font-mono bg-slate-100 px-1 rounded">ESPmDNS</code>، <code className="font-mono bg-slate-100 px-1 rounded">Update</code> و <code className="font-mono bg-slate-100 px-1 rounded">ArduinoOTA</code> پیش‌فرض داخل هسته ESP32 هستند):
+              از بخش Library Manager فقط این <strong>{libraries.length} کتابخانه</strong> را نصب کنید (کتابخانه‌های <code className="font-mono bg-slate-100 px-1 rounded">WiFi</code>، <code className="font-mono bg-slate-100 px-1 rounded">WebServer</code>، <code className="font-mono bg-slate-100 px-1 rounded">ESPmDNS</code>، <code className="font-mono bg-slate-100 px-1 rounded">Update</code> و <code className="font-mono bg-slate-100 px-1 rounded">ArduinoOTA</code> پیش‌فرض داخل هسته ESP32 هستند):
               <ul className="list-disc pr-4 mt-1 font-mono text-xs text-slate-800 space-y-0.5" dir="ltr">
                 {libraries.map((lib) => (
                   <li key={lib}>{lib}</li>
                 ))}
               </ul>
             </li>
-            <li>فایل <code className="font-mono bg-slate-100 px-1 rounded">.ino</code> بالا را دانلود و یک‌بار با کابل روی <code className="font-mono bg-slate-100 px-1 rounded">115200</code> آپلود کنید. پس از این بار، هم از صفحه <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">/tech</code> (وایفای محلی) و هم مستقیماً از داخل <strong>پنل سرور مرکزی</strong> می‌توانید فایل <code className="font-mono bg-slate-100 px-1 rounded">.bin</code> را بی‌سیم روی هر باکس آپدیت کنید!</li>
-            <li>هات‌اسپات <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">SilentSho-Pro-Setup</code> (<code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">http://192.168.4.1</code>) همزمان فعال است و پس از اتصال به مودم، با <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">http://{deviceId}.local</code> یا IP مودم باز می‌شود (پشتیبانی از ۴ پروفایل وای‌فای با حذف و انتخاب خودکار).</li>
+            <li>فایل <code className="font-mono bg-slate-100 px-1 rounded">.ino</code> بالا را دانلود و یک‌بار با کابل روی <code className="font-mono bg-slate-100 px-1 rounded">115200</code> آپلود کنید. برای آپدیت‌های بعدی بی‌سیم (از <strong><code className="font-mono" dir="ltr">http://IP-ESP32/tech</code></strong> یا پنل سرور مرکزی)، در پوشه خروجی Arduino <strong>فقط فایل اصلی برنامه مثل <code className="font-mono bg-emerald-50 border border-emerald-300 px-1 rounded" dir="ltr">sketch_nov16a.ino.bin</code></strong> را انتخاب کنید (هرگز <code className="font-mono bg-rose-50 px-1 rounded" dir="ltr">merged.bin</code>، <code className="font-mono bg-rose-50 px-1 rounded" dir="ltr">bootloader.bin</code>، <code className="font-mono bg-rose-50 px-1 rounded" dir="ltr">partitions.bin</code> یا <code className="font-mono bg-rose-50 px-1 rounded" dir="ltr">boot_app0.bin</code> ندهید).</li>
+            <li>هات‌اسپات اختصاصی هر برد با نام <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">SilentSho-XXXXXX</code> (<code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">http://192.168.4.1</code>) همزمان فعال است و پس از اتصال به مودم، با {deviceId.trim().toUpperCase() === 'AUTO' || !deviceId.trim() ? <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">http://silentsho-xxxxxx.local</code> : <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">http://{deviceId}.local</code>} یا IP مودم باز می‌شود (پشتیبانی از ۴ پروفایل وای‌فای با حذف و انتخاب خودکار).</li>
           </ol>
         </div>
 
@@ -292,16 +395,22 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
               <strong>ارتباط همیشه-آنلاین و پرسرعت با سرور:</strong> تمام انتشارهای MQTT منحصراً روی هسته ۱ اجرا می‌شوند، سوکت HTTP وای‌فای از سوکت MQTT جداست، و اسکن وای‌فای‌های اطراف به‌صورت غیرمسدودکننده (<code className="font-mono" dir="ltr">async</code>) انجام می‌شود تا برد هرگز از سرور قطع نشود.
             </li>
             <li>
-              <strong>اسکن خودکار و تله‌متری عمیق تمام ماینرها:</strong> تمام IPهای شبکه (<code className="font-mono" dir="ltr">.1 تا .254</code>) روی <code className="font-mono">4028 TCP</code> و <code className="font-mono">80 HTTP</code> اسکن می‌شوند تا برندهای Antminer، Vnish، BraiinsOS، Whatsminer (به‌همراه ولتاژ/آمپر پاور)، Avalon، IceRiver، Goldshell، Jasminer و Innosilicon شناسایی شوند.
+              <strong>اسکن خودکار و تله‌متری عمیق تمام ماینرها (M30/M50/M61 + همه برندها):</strong> تمام IPهای شبکه (<code className="font-mono" dir="ltr">.1 تا .254</code>) روی <code className="font-mono">4028 TCP</code> (با دستورهای <code className="font-mono" dir="ltr">summary / pools / edevs / get_psu / get_miner_info</code>)، <code className="font-mono">80 HTTP</code> و <code className="font-mono">443 HTTPS</code> اسکن می‌شوند تا Whatsminer M30/M50/M61، Antminer، Vnish، BraiinsOS، Avalon، IceRiver، Goldshell، Jasminer و Innosilicon شناسایی شوند.
             </li>
             <li>
-              <strong>کنترل کامل + تانل صفحه وب ماینر از راه دور:</strong> تغییر استخر، حالت توان، ریبوت/اسلیپ و حتی باز کردن مستقیم صفحه تنظیمات خود ماینر از داخل پنل وب سرور بدون نیاز به حضور در شبکه محلی.
+              <strong>آپدیت بی‌سیم و ریبوت بدون قطع ماینرها (<span className="font-mono" dir="ltr">otaHold 300s</span>):</strong> حین دانلود، فلش OTA و ریبوت نرم‌افزاری، وضعیت رله در NVS حفظ می‌شود تا کنتاکتور و ماینرها خاموش نشوند (قفل ایمنی دمای بحرانی همچنان فعال است).
             </li>
           </ul>
           <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-950">
             <Shield className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <span>
-              در تست رومیزی بدون ۲۲۰V می‌توانید دکمه <strong>«تست ۶۰ ثانیه‌ای رله»</strong> را از پنل سرور یا <code className="font-mono" dir="ltr">/tech</code> بزنید تا بدون قفل شدن روی <code className="font-mono" dir="ltr">Phase_1_Loss</code> رله به مدت ۶۰ ثانیه روشن و تست شود.
+              <strong>رفع خطای <code className="font-mono" dir="ltr">Could not open COM27</code>:</strong> این خطا مربوط به کد نیست (کامپایل موفق بوده)؛ پنجره Serial Monitor یا PuTTY را ببندید، با کابل USB دیتادار مستقیم به پورت کامپیوتر وصل کنید و از <code className="font-mono" dir="ltr">Tools → Port</code> پورت واقعی CP2102 را دوباره انتخاب نمایید.
+            </span>
+          </div>
+          <div className="flex items-start gap-2 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-800">
+            <Shield className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
+            <span>
+              در تست رومیزی بدون ۲۲۰V می‌توانید دکمه <strong>«تست ۶۰ ثانیه‌ای رله»</strong> را از پنل سرور، بلوتوث (<code className="font-mono" dir="ltr">TEST60</code>) یا <code className="font-mono" dir="ltr">/tech</code> بزنید تا بدون قفل شدن روی <code className="font-mono" dir="ltr">Phase_1_Loss</code> رله به مدت ۶۰ ثانیه روشن و تست شود.
             </span>
           </div>
         </div>
@@ -310,7 +419,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
       {/* Code Preview Box */}
       <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs text-slate-300">
-          <span className="font-mono" dir="ltr">SilentSho_Pro_ESP32.ino (v9)</span>
+          <span className="font-mono" dir="ltr">SilentSho_Pro_ESP32.ino (v9.10 · BLE: {bleMode.toUpperCase()} · RF 433MHz · Universal Auto-ID · OTA Hold)</span>
           <span>C++ · Arduino ESP32 Dual-Core</span>
         </div>
         <pre

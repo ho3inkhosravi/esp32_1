@@ -135,14 +135,14 @@ export function calculateResistors4k7(
   const activePhases = getActivePhaseCount(phaseMode);
   const ds18b20Pullup = 1;
   const zmptDividers = voltageSenseMode === '5v_divider' ? activePhases * 2 : 0;
-  const relayPulldownOptional = 1;
+  const relayPulldownOptional = 0;
   const totalRequired = ds18b20Pullup + zmptDividers;
   return {
     ds18b20Pullup,
     zmptDividers,
     relayPulldownOptional,
     totalRequired,
-    totalWithOptional: totalRequired + relayPulldownOptional,
+    totalWithOptional: totalRequired,
   };
 }
 
@@ -221,8 +221,8 @@ export function buildHardwareSpec(
       componentPin: 'IN',
       category: 'signal',
       active: true,
-      resistorNote: 'اختیاری: ۱ عدد 4.7kΩ بین G23 و GND (Pull-Down برای اطمینان از قطع در لحظه بوت)',
-      safetyNote: 'پین ایمن در بوت بدون پالس ناخواسته. کنتاکت COM از داخل برد به L1* وصل است و NO پس از اسنابر داخلی مستقیم به خروجی A1 کنتاکتور می‌رود.',
+      resistorNote: 'بدون نیاز به مقاومت (تست‌شده با درایور Open-Drain Hi-Z 2TY روی پین G23)',
+      safetyNote: 'پین G23 در مد Hi-Z 2TY بدون هیچ مقاومت اضافه‌ای رله ۵V PNP را به‌طور کامل قطع و وصل می‌کند. کنتاکت COM از داخل برد به L1* وصل است و NO پس از اسنابر داخلی به خروجی A1 کنتاکتور می‌رود.',
     },
     {
       id: 'status-led',
@@ -320,8 +320,11 @@ export function generateStandaloneHtml(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>نقشه سیم‌کشی SilentSho Pro — ${spec.phaseLabel}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
   <style>
-    body { font-family: Tahoma, Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 20px; line-height: 1.75; }
+    body { font-family: 'Vazirmatn', 'Vazir', Tahoma, system-ui, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 20px; line-height: 1.75; }
     .container { max-width: 1200px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; }
     h1, h2 { margin-top: 0; color: #0f172a; }
     .meta { color: #475569; font-size: 13px; margin-bottom: 18px; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; }
@@ -339,9 +342,8 @@ export function generateStandaloneHtml(
     <h1>نقشه سیم‌کشی سخت‌افزار SilentSho Pro</h1>
     <div class="meta">
       پیکربندی انتخاب‌شده: <strong>${spec.phaseLabel}</strong> ·
-      روش تغذیه آداپتور: <strong>${feedLabel}</strong> ·
       تغذیه ZMPT101B: <strong>${zmptVcc}</strong> ·
-      تعداد مقاومت 4.7kΩ مورد نیاز: <strong>${spec.resistors.totalRequired} عدد (با Pull-Down رله: ${spec.resistors.totalWithOptional} عدد)</strong>
+      تعداد مقاومت 4.7kΩ مورد نیاز: <strong>${spec.resistors.totalRequired} عدد (رله بدون مقاومت)</strong>
     </div>
 
     <div class="warn">
@@ -398,7 +400,7 @@ export function generateStandaloneHtml(
     <div class="box">
       <strong>مراحل تست پیش از وصل برق 220V:</strong><br/>
       ۱. ابتدا بدون اتصال برق شهری، فقط آداپتور 5V را وصل کنید و مطمئن شوید خازن 1000µF داغ نمی‌شود.<br/>
-      ۲. حالت تحریک رله را در پنل <code>/tech</code> یا داشبورد روی <code>Hi-Z 2TY (قطع کامل LED)</code> یا <code>Active-LOW</code> / <code>Active-HIGH</code> بگذارید و دکمه <strong>تست ۶۰ ثانیه‌ای رله (بدون ۲۲۰V)</strong> را بزنید تا تیک مکانیکی رله را بشنوید.<br/>
+      ۲. درایور رله روی حالت پیش‌فرض <code>Open-Drain Hi-Z 2TY (بدون نیاز به مقاومت)</code> تنظیم است؛ دکمه <strong>تست ۶۰ ثانیه‌ای رله (بدون ۲۲۰V)</strong> را در پنل یا <code>/tech</code> بزنید تا تیک مکانیکی رله را بشنوید.<br/>
       ۳. پس از نصب تقسیم‌کننده <code>4.7kΩ / 4.7kΩ</code>، با مولتی‌متر ولتاژ DC پایه <code>G34/G35/G32</code> را اندازه بگیرید؛ باید حدود <code>1.25V</code> باشد (هرگز بالای <code>3.0V</code> نرود).<br/>
       ۴. پتانسیومتر آبی <code>W104</code> روی هر ZMPT101B را طوری تنظیم کنید که در 220VAC شکل موج تمیز و بدون اشباع به دست آید.
     </div>

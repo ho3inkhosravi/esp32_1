@@ -19,8 +19,8 @@ type ActiveTab = 'wiring' | 'assembly' | 'pcb' | 'firmware' | 'server' | 'guidan
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('wiring');
   const [phaseMode, setPhaseMode] = useState<PhaseMode>('3phase');
-  const [voltageSenseMode, setVoltageSenseMode] = useState<VoltageSenseMode>('5v_divider');
-  const [powerFeedMode, setPowerFeedMode] = useState<PowerFeedMode>('micro_usb');
+  const voltageSenseMode: VoltageSenseMode = '5v_divider';
+  const powerFeedMode: PowerFeedMode = 'micro_usb';
 
   // Shared server & MQTT configuration synced between ESP32 Firmware and VPS Installer
   const [serverIp, setServerIp] = useState('185.43.33.11');
@@ -131,10 +131,6 @@ export default function App() {
           <WiringSchematic
             phaseMode={phaseMode}
             onChangePhaseMode={setPhaseMode}
-            voltageSenseMode={voltageSenseMode}
-            onChangeVoltageSenseMode={setVoltageSenseMode}
-            powerFeedMode={powerFeedMode}
-            onChangePowerFeedMode={setPowerFeedMode}
           />
         )}
 
@@ -151,8 +147,6 @@ export default function App() {
           <PcbDesignerPanel
             phaseMode={phaseMode}
             onChangePhaseMode={setPhaseMode}
-            voltageSenseMode={voltageSenseMode}
-            onChangeVoltageSenseMode={setVoltageSenseMode}
           />
         )}
 

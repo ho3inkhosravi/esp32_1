@@ -41,23 +41,18 @@ export const AssemblyChecklist: React.FC<AssemblyChecklistProps> = ({
     },
     {
       id: 'relay-polarity-test',
-      phase: 'گام ۳ · تست و انتخاب حالت درایو رله',
-      title: 'تنظیم حالت تحریک رله (Hi-Z 2TY / Active-LOW / Active-HIGH) + تست ۶۰ ثانیه‌ای بدون ۲۲۰V',
+      phase: 'گام ۳ · تست فرمان رله آبی (G23 مستقیم)',
+      title: 'اتصال مستقیم IN رله به G23 بدون مقاومت + تست ۶۰ ثانیه‌ای بدون ۲۲۰V',
       detail:
-        'اگر هر دو چراغ سبز و قرمز رله همیشه روشن هستند ولی رله تیک نمی‌زند، رله شما کلکتور-باز ۵ ولت (مثل ترانزیستور 2TY) دارد و پایه 3.3V اسپ۳۲ نمی‌تواند کامل خاموشش کند! در نسخه v8 کافیست در صفحه /tech یا داشبورد سرور حالت «Open-Drain Hi-Z (2TY)» یا «Active-LOW» را انتخاب کنید و دکمه «تست ۶۰ ثانیه‌ای رله (بدون ۲۲۰V)» را بزنید تا تیک رله را بشنوید.',
+        'ماژول رله ۵V PNP (ترانزیستور 2TY) با کد پیش‌فرض Open-Drain Hi-Z 2TY بدون نیاز به هیچ مقاومتی بین G23 و IN دقیق روشن و خاموش می‌شود. در تست رومیزی بدون برق شهر، سیم GND آداپتور را به GND برد ESP32 وصل کرده و دکمه «تست ۶۰ ثانیه‌ای رله» را بزنید.',
       critical: true,
     },
     {
       id: 'zmpt-dividers',
       phase: 'گام ۴ · مقسم ولتاژ',
-      title:
-        voltageSenseMode === '5v_divider'
-          ? `لحیم‌کاری ${spec.resistors.zmptDividers} عدد مقاومت 4.7kΩ برای ${spec.activeZmptCount} کانال ZMPT101B`
-          : 'تنظیم تغذیه 3.3V مستقیم روی پین VCC ماژول‌های ZMPT101B',
+      title: `لحیم‌کاری ${spec.resistors.zmptDividers} عدد مقاومت 4.7kΩ برای ${spec.activeZmptCount} کانال ZMPT101B`,
       detail:
-        voltageSenseMode === '5v_divider'
-          ? 'برای هر کانال فعال (G34 برای L1، G35 برای L2، G32 برای L3): پایه OUT ماژول ← مقاومت 4.7kΩ ← پین ADC1 ← مقاومت 4.7kΩ ← GND.'
-          : 'اگر تعداد مقاومت 4.7kΩ کافی ندارید، VCC ماژول‌ها را به 3V3 بدهید و با پتانسیومتر W104 دامنه خروجی را کم کنید تا به سقف 2.0V نچسبد.',
+        'برای هر کانال فعال (G34 برای L1، G35 برای L2، G32 برای L3): پایه OUT ماژول ← مقاومت 4.7kΩ ← پین ADC1 ← مقاومت 4.7kΩ ← GND.',
     },
     {
       id: 'adc-dc-check',
@@ -296,7 +291,7 @@ export const AssemblyChecklist: React.FC<AssemblyChecklistProps> = ({
                 <strong>پایه دما <code className="font-mono">G4</code>:</strong> باید حدود <strong className="text-emerald-700 font-mono" dir="ltr">3.25V – 3.35V</strong> بخوانید.
               </li>
               <li>
-                <strong>تست فرمان رله با <span className="font-mono" dir="ltr">•)))</span> (بدون برق ۲۲۰V):</strong> در صفحه <code className="font-mono" dir="ltr">/tech</code> ابتدا حالت رله (<span dir="ltr">Hi-Z 2TY</span> / <span dir="ltr">Active-LOW</span> / <span dir="ltr">Active-HIGH</span>) را امتحان کنید و دکمه «تست ۶۰ ثانیه‌ای رله» را بزنید؛ باید صدای تیک + چراغ سبز روشن شود و بین خروجی‌های <strong><span dir="ltr">L1*</span> (AC IN) و <span dir="ltr">A1</span> (CONTACTOR)</strong> بوق بزند (نشان‌دهنده اتصال سالم مسیر داخلی).
+                <strong>تست فرمان رله با <span className="font-mono" dir="ltr">•)))</span> (بدون برق ۲۲۰V):</strong> با کد پیش‌فرض <span dir="ltr">Open-Drain Hi-Z 2TY</span> (بدون هیچ مقاومت روی <span dir="ltr">G23</span>) دکمه «تست ۶۰ ثانیه‌ای رله» را در پنل سرور یا <code className="font-mono" dir="ltr">/tech</code> بزنید؛ صدای تیک + چراغ سبز رله روشن می‌شود و بین خروجی‌های <strong><span dir="ltr">L1*</span> (AC IN) و <span dir="ltr">A1</span> (CONTACTOR)</strong> بوق ممتد می‌زند.
               </li>
             </ul>
           </div>

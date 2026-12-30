@@ -978,7 +978,7 @@ function serializeDxf(primitives: DxfPrimitive[]): string {
   if (!Number.isFinite(minX)) {
     minX = 0;
     minY = 0;
-    maxX = 146;
+    maxX = 150;
     maxY = 90.2;
   }
 

@@ -28,10 +28,6 @@ import {
 interface WiringSchematicProps {
   phaseMode: PhaseMode;
   onChangePhaseMode: (mode: PhaseMode) => void;
-  voltageSenseMode: VoltageSenseMode;
-  onChangeVoltageSenseMode: (mode: VoltageSenseMode) => void;
-  powerFeedMode: PowerFeedMode;
-  onChangePowerFeedMode: (mode: PowerFeedMode) => void;
 }
 
 export type HighlightTarget =
@@ -57,8 +53,8 @@ const TARGET_INFO: Record<HighlightTarget, TargetMeta> = {
     summary: 'روی هر قطعه در نقشه (سنسورها، رله، خازن، آداپتور، کنتاکتور یا ESP32) کلیک کنید تا فقط سیم‌کشی آن هایلایت و بقیه تار شود.',
   },
   usb_power: {
-    title: 'مسیر تغذیه ۵ ولت و آداپتور (Micro-USB / V5)',
-    summary: 'برق 5V پس از ورود (از Micro-USB یا مستقیم روی ریل V5) به خازن 1000µF، پایه VCC رله آبی و VCC ماژول‌های ZMPT می‌رسد و GND بین همه قطعات مشترک است.',
+    title: 'مسیر تغذیه ۵ ولت و آداپتور (Micro-USB / ترمینال 5V IN)',
+    summary: 'برق 5V (از Micro-USB یا ترمینال 5V IN روی برد، نه هم‌زمان) به خازن 1000µF، پایه VCC رله آبی و VCC ماژول‌های ZMPT می‌رسد و GND بین همه قطعات مشترک است.',
   },
   cap_1000: {
     title: 'خازن الکترولیتی 1000µF',
@@ -81,8 +77,8 @@ const TARGET_INFO: Record<HighlightTarget, TargetMeta> = {
     summary: 'سیم قرمز به 3V3، سیم مشکی به GND، سیم زرد به G4 (1-Wire) و یک عدد مقاومت 4.7kΩ بین G4 و 3V3 قرار می‌گیرد.',
   },
   relay: {
-    title: 'ماژول رله 5V (JQC3F-05VDC-C)',
-    summary: 'پایه COM به‌صورت داخلی روی مس برد از L1* تغذیه می‌شود و خروجی NO پس از عبور از اسنابر داخلی به ترمینال A1 می‌رود. حالت تحریک (Hi-Z 2TY / Active-LOW / Active-HIGH) از /tech قابل انتخاب است.',
+    title: 'ماژول رله 5V (JQC3F-05VDC-C) — اتصال مستقیم به G23',
+    summary: 'پایه IN رله با کد Open-Drain Hi-Z 2TY مستقیم و بدون نیاز به هیچ مقاومتی به G23 وصل می‌شود (تست‌شده). پایه COM به‌صورت داخلی روی مس برد از L1* تغذیه می‌شود و NO از اسنابر داخلی به ترمینال A1 می‌رود.',
   },
   contactor: {
     title: 'کنتاکتور صنعتی برق اصلی ماینرها',
@@ -90,18 +86,16 @@ const TARGET_INFO: Record<HighlightTarget, TargetMeta> = {
   },
   esp32: {
     title: 'برد مرکزی ESP-WROOM-32 (CP2102 38-Pin)',
-    summary: 'مغز سیستم: خواندن ADC1 (پین‌های G34, G35, G32)، سنسور دما (G4)، فرمان رله (G23)، چراغ وضعیت (G2) و ارتباط وای‌فای چندشبکه با سرور MQTT.',
+    summary: 'مغز سیستم: خواندن ADC1 (پین‌های G34, G35, G32)، سنسور دما (G4)، فرمان رله بدون مقاومت (G23)، چراغ وضعیت (G2) و ارتباط وای‌فای چندشبکه با سرور MQTT.',
   },
 };
 
 export const WiringSchematic: React.FC<WiringSchematicProps> = ({
   phaseMode,
   onChangePhaseMode,
-  voltageSenseMode,
-  onChangeVoltageSenseMode,
-  powerFeedMode,
-  onChangePowerFeedMode,
 }) => {
+  const voltageSenseMode: VoltageSenseMode = '5v_divider';
+  const powerFeedMode: PowerFeedMode = 'micro_usb';
   const [highlight, setHighlight] = useState<HighlightTarget>('all');
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -115,7 +109,7 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
 
   const showL2 = spec.activeZmptCount >= 2;
   const showL3 = spec.activeZmptCount >= 3;
-  const isDivider = voltageSenseMode === '5v_divider';
+  const isDivider = true;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -274,65 +268,9 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
               ))}
             </div>
 
-            {/* Power Feed Selector (Micro-USB vs Direct V5 for <=1A adapters) */}
-            <div
-              className="inline-flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200"
-              role="group"
-              aria-label="نحوه ورود برق آداپتور 5V"
-            >
-              <button
-                type="button"
-                onClick={() => onChangePowerFeedMode('micro_usb')}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  powerFeedMode === 'micro_usb'
-                    ? 'bg-rose-700 text-white'
-                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                ورودی از Micro-USB برد
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangePowerFeedMode('v5_direct')}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  powerFeedMode === 'v5_direct'
-                    ? 'bg-rose-700 text-white'
-                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                ورودی مستقیم ریل V5 (آداپتور &lt;1A)
-              </button>
-            </div>
-
-            {/* ZMPT Supply / Divider Mode */}
-            <div
-              className="inline-flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200"
-              role="group"
-              aria-label="روش اتصال خروجی ZMPT101B"
-            >
-              <button
-                type="button"
-                onClick={() => onChangeVoltageSenseMode('5v_divider')}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  voltageSenseMode === '5v_divider'
-                    ? 'bg-sky-700 text-white'
-                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                تغذیه 5V + مقسم 4.7kΩ (پیشنهادی)
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeVoltageSenseMode('3v3_direct')}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  voltageSenseMode === '3v3_direct'
-                    ? 'bg-sky-700 text-white'
-                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                تغذیه 3.3V مستقیم
-              </button>
-            </div>
+            <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 whitespace-nowrap">
+              تنظیمات ثابت‌شده: 5V + مقسم 4.7kΩ · رله Hi-Z 2TY (بدون مقاومت)
+            </span>
           </div>
         </div>
 
@@ -345,9 +283,9 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
             </div>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
-            <div className="text-xs text-slate-500">مقاومت 4.7kΩ مورد نیاز (فقط همین مدل)</div>
+            <div className="text-xs text-slate-500">مقاومت 4.7kΩ مورد نیاز</div>
             <div className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums font-mono">
-              {spec.resistors.totalRequired} عدد الزامی (+{spec.resistors.relayPulldownOptional} اختیاری)
+              {spec.resistors.totalRequired} عدد ({spec.resistors.zmptDividers} مقسم + ۱ دما · رله ۰)
             </div>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
@@ -358,9 +296,9 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
             </div>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
-            <div className="text-xs text-slate-500">خازن 1000µF و تغذیه</div>
+            <div className="text-xs text-slate-500">ورودی تغذیه و رله</div>
             <div className="text-sm font-bold text-slate-900 mt-0.5">
-              {powerFeedMode === 'micro_usb' ? 'Micro-USB → V5 + خازن روی V5/GND' : 'مستقیم به ریل V5/GND + خازن'}
+              Micro-USB یا ترمینال 5V IN + خازن 1000µF
             </div>
           </div>
         </div>
@@ -980,16 +918,8 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
                 style={groupStyle(['relay', 'contactor'])}
                 filter={isSelected('relay') ? 'url(#activeGlow)' : undefined}
               >
-                {/* Control Wire: Left Pin 18 (G23 @ x=510, y=488) -> Relay IN (y=426) */}
+                {/* Control Wire: Left Pin 18 (G23 @ x=510, y=488) -> Relay IN (y=426) (Direct, no resistor) */}
                 <path d="M 510 488 L 492 488 L 492 426 L 395 426" fill="none" stroke="#16a34a" strokeWidth={isSelected('relay') ? 4.2 : 3} />
-                {/* Optional 4.7k Pull-Down G23 -> GND */}
-                <circle cx="492" cy="426" r="3.5" fill="#16a34a" />
-                <line x1="492" y1="426" x2="492" y2="356" stroke="#475569" strokeWidth="1.8" strokeDasharray="3 2" />
-                <rect x="474" y="320" width="36" height="36" rx="3" fill="#fef3c7" stroke="#b45309" strokeWidth="1.5" strokeDasharray="3 2" />
-                <text x="492" y="336" textAnchor="middle" fill="#78350f" fontSize="9" fontWeight="700" fontFamily="JetBrains Mono, monospace">4.7k</text>
-                <text x="492" y="348" textAnchor="middle" fill="#78350f" fontSize="7.5" fontFamily="JetBrains Mono, monospace">opt PD</text>
-                <path d="M 492 320 L 492 300 L 414 300" fill="none" stroke="#1e293b" strokeWidth="1.8" strokeDasharray="3 2" />
-                <circle cx="414" cy="300" r="3" fill="#1e293b" />
 
                 <rect x="205" y="340" width="190" height="118" rx="8" fill="#dbeafe" stroke={isSelected('relay') ? '#15803d' : '#1d4ed8'} strokeWidth={isSelected('relay') ? 3 : 2} />
                 <rect x="255" y="354" width="90" height="72" rx="4" fill="#2563eb" stroke="#1e40af" strokeWidth="1.5" />
@@ -1189,7 +1119,7 @@ export const WiringSchematic: React.FC<WiringSchematicProps> = ({
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
             <div className="flex items-center gap-2 font-bold text-slate-900 text-sm">
               <Cpu className="w-4 h-4 text-sky-700" />
-              <h2>چرا تغذیه 5V + دو مقاومت 4.7kΩ برای ZMPT101B بهترین انتخاب است؟</h2>
+              <h2>معماری استاندارد: تغذیه 5V + دو مقاومت 4.7kΩ برای ZMPT101B</h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-600 leading-7">
               ماژول <code className="font-mono bg-slate-100 px-1 rounded" dir="ltr">AC_Voltage_LM358_V3</code> شما از آی‌سی اپ‌امپ{' '}

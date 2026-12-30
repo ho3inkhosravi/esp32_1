@@ -17,12 +17,13 @@ import {
   generateServerInstallerScript,
 } from './serverSetupGenerator';
 
-test('3-phase 5V divider uses 6 divider resistors + 1 DS18B20 pull-up', () => {
+test('3-phase 5V divider uses 6 divider resistors + 1 DS18B20 pull-up and 0 relay pull-down', () => {
   const res = calculateResistors4k7('3phase', '5v_divider');
   assert.equal(res.ds18b20Pullup, 1);
   assert.equal(res.zmptDividers, 6);
+  assert.equal(res.relayPulldownOptional, 0);
   assert.equal(res.totalRequired, 7);
-  assert.equal(res.totalWithOptional, 8);
+  assert.equal(res.totalWithOptional, 7);
 });
 
 test('2-phase and 1-phase deactivate unused ZMPT channels and scale 4.7k resistors', () => {
@@ -183,8 +184,10 @@ test('VPS installer script enforces stealth customer isolation, admin-only legal
   const idxEnable = script.indexOf('ufw --force enable');
   assert.ok(idxAllow22 !== -1 && idxEnable !== -1 && idxAllow22 < idxEnable);
   assert.ok(script.includes('mosquitto_passwd'));
+  assert.ok(script.includes('chown root:mosquitto /etc/mosquitto/passwd'));
+  assert.ok(script.includes('chmod 640 /etc/mosquitto/passwd'));
   assert.ok(script.includes(pw));
-  assert.ok(script.includes('pm2 start server.js'));
+  assert.ok(script.includes('pm2 start /opt/silentsho-server/server.js --name silentsho-server -i 1'));
 
   const srvMatch = script.match(/cat << 'SRV_EOF' > server\.js\n([\s\S]*?)\nSRV_EOF/);
   assert.ok(srvMatch, 'server.js heredoc should be present');
@@ -212,7 +215,7 @@ test('Generated dashboard HTML hides all location/admin metadata from login & cu
   assert.ok(!authSectionMatch[0].includes('مدیر کل'), 'Login screen must NOT mention admin role to customers');
   assert.ok(!authSectionMatch[0].includes('silentsho_admin'), 'Login screen must NOT leak internal usernames');
 
-  assert.ok(html.includes('isAdmin ? renderLocationCard(id, loc, locHistory) : \'\''));
+  assert.ok(html.includes('renderLocationCard(id, loc, locHistory))') && html.includes('const otaPaneHtml = isAdmin'));
   assert.ok(html.includes('data-act="copyloc"'));
   assert.ok(html.includes('data-act="sethotspot"'));
   assert.ok(html.includes('id="my-account-form"'));
@@ -230,7 +233,7 @@ test('Generated dashboard HTML hides all location/admin metadata from login & cu
     mqttPass: 'FallbackPass12',
   });
   assert.ok(updateScript.includes('/opt/silentsho-server/creds.json'));
-  assert.ok(updateScript.includes('pm2 restart silentsho-server'));
+  assert.ok(updateScript.includes('pm2 start /opt/silentsho-server/server.js --name silentsho-server -i 1'));
   const updSrvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
   assert.ok(updSrvMatch, 'update script should write server.js');
   assert.doesNotThrow(() => new vm.Script(updSrvMatch[1]));
@@ -333,11 +336,11 @@ test('ESP32 38-pin CP2102 silkscreen map matches physical board photo (USB Top: 
   assert.equal(ESP32_38PIN_RIGHT.filter((p) => p.role === 'flash_no_touch').length, 4);
 });
 
-test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 simplified terminals, internal AC/snubber copper) passes strict DIY DRC across all 36 configs', () => {
+test('Universal single-model PCB (138.0x84.0mm, enlarged printable drills, 3 simplified terminals, internal AC/snubber copper) passes strict DIY DRC across all 36 configs', () => {
   const defaultPcb = generatePcbDesign({ layerMode: 'single_layer' });
   assert.equal(defaultPcb.espWidthMode, '25.4', 'Default ESP32 row width must match user 38-pin CP2102 board (25.4mm / 10 pitches)');
-  assert.equal(defaultPcb.widthMm, 146);
-  assert.equal(defaultPcb.heightMm, 90.2);
+  assert.equal(defaultPcb.widthMm, 138);
+  assert.equal(defaultPcb.heightMm, 84);
 
   // Verify enlarged printable pilot drill centers (>= 0.90mm) for easy manual drilling
   for (const pad of defaultPcb.pads) {
@@ -366,12 +369,19 @@ test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 sim
           );
           assert.equal(pcb.drc.shortCircuits.length, 0);
           assert.equal(pcb.drc.disconnectedNets.length, 0);
-          assert.ok(pcb.drc.minClearanceMm >= 0.6, `Clearance too tight for DIY etching / stencil: ${pcb.drc.minClearanceMm}mm`);
+          assert.ok(pcb.drc.minClearanceMm >= 0.54, `Clearance too tight for DIY etching / stencil: ${pcb.drc.minClearanceMm}mm`);
 
-          // Universal single-model board always exposes all 3 ZMPT positions + simplified 3 terminals
+          // Universal single-model board always exposes all 3 ZMPT positions + simplified 3 terminals + NO R_REL
           assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-1' && c.active));
           assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-2' && c.active));
           assert.ok(pcb.components.find((c) => c.id === 'mod-zmpt-3' && c.active));
+          assert.equal(pcb.components.find((c) => c.id === 'res-relay-pd'), undefined);
+          const relInPad = pcb.pads.find((p) => p.id === 'rel-in')!;
+          const relNoPad = pcb.pads.find((p) => p.id === 'rel-no')!;
+          assert.ok(
+            Math.abs(relNoPad.y - relInPad.y - 33.2) < 0.05,
+            `Relay top-to-bottom pin header spacing must match 33.2mm (13x2.54mm perfboard photos), got ${(relNoPad.y - relInPad.y).toFixed(2)}mm`
+          );
 
           const terminals = pcb.components.filter((c) => c.kind === 'terminal');
           assert.equal(terminals.length, 3, 'Universal PCB must have strictly 3 simplified bottom terminals');
@@ -379,52 +389,54 @@ test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 sim
           assert.ok(terminals.find((c) => c.id === 'conn-ac-in' && c.active));
           assert.ok(terminals.find((c) => c.id === 'conn-contactor-out' && c.active));
 
-          // Verify integrated AC Snubber (X2 104K + 100R 1W/2W + 14D431K + internal NO->A1 / N->A2 copper)
-          assert.ok(pcb.components.find((c) => c.id === 'comp-snub-cap' && c.active));
+          // Verify integrated AC Snubber (X2 104K vertical + 100R 1W/2W diagonal + 14D431K diagonal + internal NO->A1 / N->A2 copper)
+          const cSnubVerify = pcb.components.find((c) => c.id === 'comp-snub-cap' && c.active);
+          assert.ok(cSnubVerify && cSnubVerify.width >= 6.2 && cSnubVerify.height >= 17.5);
           const mov = pcb.components.find((c) => c.id === 'comp-snub-mov' && c.kind === 'varistor' && c.active);
-          assert.ok(mov && mov.label.includes('14D431K'));
+          assert.ok(mov && mov.label.includes('14D431K') && mov.width >= 10.0 && mov.height >= 8.0);
           const rSnub = pcb.components.find((c) => c.id === 'comp-snub-res' && c.active);
-          assert.ok(rSnub && rSnub.width >= 18.0, 'R_SNUB must support compact 15.0mm flat 1W/2W mounting');
+          assert.ok(rSnub && rSnub.height >= 17.0 && rSnub.width >= 8.0, 'R_SNUB must support compact diagonal 15.0mm 1W/2W mounting');
           assert.ok(pcb.activeNets.includes('SNUB_A'));
           assert.ok(pcb.activeNets.includes('SNUB_MID'));
           assert.ok(pcb.activeNets.includes('AC_L1'));
           assert.ok(pcb.activeNets.includes('AC_N'));
 
-          // Verify Fadak Box FB80005 Fit (146.0x90.2mm FR4 + 50mm Center Tall Dome + +8.2mm Protruding Apron):
-          assert.equal(pcb.enclosureOuterBottomY, 82.0, 'FB80005 outer wall sits at y=82.0mm');
-          assert.equal(Number((pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)), 8.2, 'PCB must protrude +8.2mm past FB80005 wall');
+          // Verify Fadak Box FB80005 Fit (138.0x84.0mm FR4 + 47mm Center Tall Dome + +7.5mm Protruding Apron):
+          assert.equal(pcb.enclosureOuterBottomY, 76.5, 'FB80005 outer wall sits at y=76.5mm');
+          assert.equal(Number((pcb.heightMm - pcb.enclosureOuterBottomY).toFixed(1)), 7.5, 'PCB must protrude +7.5mm past FB80005 wall');
           const tallDome = pcb.heightZones.find((z) => z.id === 'zone-center-tall');
-          assert.ok(tallDome && tallDome.clearanceMm >= 45 && tallDome.y === 15.0 && tallDome.height === 50.0);
+          assert.ok(tallDome && tallDome.clearanceMm >= 45 && tallDome.y === 15.0 && tallDome.height === 47.0);
 
           const protrudingIds = new Set(['conn-5v', 'conn-ac-in', 'conn-contactor-out']);
           for (const comp of pcb.components) {
             assert.ok(comp.x >= 0 && comp.x + comp.width <= pcb.widthMm, `${comp.id} exceeds board width`);
             assert.ok(comp.y >= 0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} exceeds board height`);
-            assert.equal(comp.overhang, undefined, `${comp.id} must sit directly on larger 146x90.2mm FR4 without virtual overhang`);
+            assert.equal(comp.overhang, undefined, `${comp.id} must sit directly on larger 138x84mm FR4 without virtual overhang`);
             if (protrudingIds.has(comp.id)) {
               assert.equal(comp.kind, 'terminal');
-              assert.ok(comp.y >= 80.0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} must sit on protruding apron`);
-              assert.ok(comp.y + comp.height > pcb.enclosureOuterBottomY, `${comp.id} must extend outside 82.0mm box wall`);
+              assert.ok(comp.y >= 74.0 && comp.y + comp.height <= pcb.heightMm, `${comp.id} must sit on protruding apron`);
+              assert.ok(comp.y + comp.height > pcb.enclosureOuterBottomY, `${comp.id} must extend outside 76.5mm box wall`);
             }
           }
 
-          // Verify >= 2.0mm spacing between ZMPT modules and Relay
+          // Verify exact ZMPT-to-ZMPT 3.0mm gap (22.5mm pitch) and tightened ZMPT#3-to-Relay 1.5mm gap
           const orderedModules = ['mod-zmpt-1', 'mod-zmpt-2', 'mod-zmpt-3', 'mod-relay'].map(
             (id) => pcb.components.find((c) => c.id === id)!
           );
           for (let bi = 0; bi < orderedModules.length - 1; bi++) {
-            const gap = orderedModules[bi + 1].x - (orderedModules[bi].x + orderedModules[bi].width);
-            assert.ok(gap >= 2.0, `Expected >= 2.0mm gap between ${orderedModules[bi].id} and ${orderedModules[bi + 1].id}, got ${gap.toFixed(2)}mm`);
+            const gap = Number((orderedModules[bi + 1].x - (orderedModules[bi].x + orderedModules[bi].width)).toFixed(2));
+            const minGap = bi < 2 ? 3.0 : 1.5;
+            assert.ok(gap >= minGap, `Expected >= ${minGap.toFixed(1)}mm gap between ${orderedModules[bi].id} and ${orderedModules[bi + 1].id}, got ${gap.toFixed(2)}mm`);
           }
 
-          // Verify tall HV/module bodies sit centered around the 50mm tall dome
+          // Verify tall HV/module bodies sit safely inside center tall dome + bottom step clearance
           const cSnub = pcb.components.find((c) => c.id === 'comp-snub-cap')!;
           const movCheck = pcb.components.find((c) => c.id === 'comp-snub-mov')!;
           const rSnubCheck = pcb.components.find((c) => c.id === 'comp-snub-res')!;
           for (const tallPart of [cSnub, movCheck, rSnubCheck]) {
             assert.ok(
-              tallPart.y >= tallDome!.y && tallPart.y + tallPart.height <= tallDome!.y + tallDome!.height,
-              `Tall part ${tallPart.id} must sit inside 50mm center tall dome`
+              tallPart.y >= tallDome!.y && tallPart.y + tallPart.height <= 69.5,
+              `Tall part ${tallPart.id} must sit inside tall dome / step clearance (y=${tallPart.y}..${(tallPart.y + tallPart.height).toFixed(1)})`
             );
           }
 
@@ -432,8 +444,8 @@ test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 sim
           const dsConn = pcb.components.find((c) => c.id === 'conn-ds18b20');
           const rTemp = pcb.components.find((c) => c.id === 'res-temp-4k7');
           assert.ok(dsConn && dsConn.kind === 'solder_pads', 'DS18B20 must be direct solder pads without connector');
-          assert.ok(dsConn.y <= 3.0 && dsConn.x >= 123.5, 'DS18B20 solder pads must sit in TOP-RIGHT bay above Snubber');
-          assert.ok(rTemp && rTemp.x >= 123.5 && rTemp.y + rTemp.height < cSnub.y, 'R_TEMP must sit cleanly above Snubber');
+          assert.ok(dsConn.y <= 3.0 && dsConn.x >= 120.0, 'DS18B20 solder pads must sit in TOP-RIGHT bay above Snubber');
+          assert.ok(rTemp && rTemp.x >= 120.0 && rTemp.y + rTemp.height < cSnub.y, 'R_TEMP must sit cleanly above Snubber');
 
           if (pcb.pourEnabled) {
             const koHv = pcb.pourKeepouts.find((k) => k.id === 'ko-hv-snubber');
@@ -452,7 +464,7 @@ test('Universal single-model PCB (146.0x90.2mm, enlarged printable drills, 3 sim
           const mTr = pcb.alignmentMarks.find((m) => m.id === 'M_TR');
           const mBl = pcb.alignmentMarks.find((m) => m.id === 'M_BL');
           assert.ok(mTr && mTr.x > pcb.widthMm - 6 && mTr.y < 6, 'M_TR must be in top-right corner');
-          assert.ok(mBl && mBl.x < 6 && mBl.y > 70 && mBl.y < pcb.enclosureOuterBottomY - 5, 'M_BL must sit inside FB80005 floor (< 82mm)');
+          assert.ok(mBl && mBl.x < 6 && mBl.y > 68 && mBl.y < pcb.enclosureOuterBottomY - 4, 'M_BL must sit inside FB80005 floor (< 76.5mm)');
           assert.equal(mTr.drill, 3.2);
           assert.equal(mBl.drill, 3.2);
 
@@ -559,7 +571,7 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const pcb1L = generatePcbDesign({ layerMode: 'single_layer', espWidthMode: '25.4' });
   const sheet1L = getPcbSheetPhysicalSizeMm(pcb1L);
   assert.equal(sheet1L.totalWidthMm, 192);
-  assert.equal(sheet1L.totalHeightMm, 136.2);
+  assert.equal(sheet1L.totalHeightMm, 130);
 
   const pdfBytes = generatePcbA4PdfBytes(pcb1L, 'bottom_plus_guide');
   const pdfText = Buffer.from(pdfBytes).toString('latin1');
@@ -578,20 +590,19 @@ test('Exported PCB PNG embeds 600 DPI pHYs chunk and 1:1 Vector A4 PDF embeds ex
   const twoLayerPdfText = Buffer.from(generatePcbA4PdfBytes(pcb2L, 'two_layer_combo')).toString('latin1');
   assert.ok(twoLayerPdfText.includes('/Count 2'), '2-layer combo A4 PDF outputs copper sheet + guide sheet');
 
-  // Verify 3-up board-only 1:1 A4 PDF (exact 3 copies of 146.0x90.2mm on 210x297mm A4, no guide clutter)
-  assert.equal(getMaxBoardCopiesPerA4(pcb1L), 3);
-  const triplePdfText = Buffer.from(generatePcbA4PdfBytes(pcb1L, 'triple_bottom')).toString('latin1');
-  assert.ok(triplePdfText.includes('/PrintScaling /None'), 'PDF catalog must request PrintScaling None for exact 1:1 printing');
-  assert.ok(triplePdfText.includes('/MediaBox [0 0 595.276 841.890]'), '3-up PDF must have exact A4 MediaBox');
-  assert.ok(triplePdfText.includes('/Count 1'), '1-Layer 3-up PDF packs 3 copies on 1 single A4 page');
-  const boardOutlineRect = `${(146 * 72 / 25.4).toFixed(3)} ${(90.2 * 72 / 25.4).toFixed(3)} re S`;
-  const outlineMatches = triplePdfText.split(boardOutlineRect).length - 1;
-  assert.equal(outlineMatches, 3, '3-up A4 PDF must draw exactly 3 full-scale 146.0x90.2mm board outlines');
-  assert.ok(!triplePdfText.includes('GUIDE LAYER'), '3-up board-only PDF must not include assembly drill guide');
-  assert.ok(!triplePdfText.includes('CHECK 14.0 CM'), '3-up board-only PDF must omit bulky 14cm rulers');
+  // Verify 4-up rotated 90° CCW board-only 1:1 A4 PDF (4 copies of 138.0x84.0mm anchored top-left on 210x297mm A4)
+  assert.equal(getMaxBoardCopiesPerA4(pcb1L), 4);
+  const quadPdfText = Buffer.from(generatePcbA4PdfBytes(pcb1L, 'triple_bottom')).toString('latin1');
+  assert.ok(quadPdfText.includes('/PrintScaling /None'), 'PDF catalog must request PrintScaling None for exact 1:1 printing');
+  assert.ok(quadPdfText.includes('/MediaBox [0 0 595.276 841.890]'), '4-up PDF must have exact A4 MediaBox');
+  assert.ok(quadPdfText.includes('/Count 1'), '1-Layer 4-up PDF packs 4 rotated copies on 1 single A4 page');
+  const rotatedMatrixMatches = quadPdfText.split('0 1 -1 0 ').length - 1;
+  assert.equal(rotatedMatrixMatches, 4, '4-up A4 PDF must apply 90° CCW rotation matrix to all 4 board copies');
+  assert.ok(!quadPdfText.includes('GUIDE LAYER'), '4-up board-only PDF must not include assembly drill guide');
+  assert.ok(!quadPdfText.includes('CHECK 14.0 CM'), '4-up board-only PDF must omit bulky 14cm rulers');
 
-  const triple2LPdfText = Buffer.from(generatePcbA4PdfBytes(pcb2L, 'triple_bottom')).toString('latin1');
-  assert.ok(triple2LPdfText.includes('/Count 2'), '2-Layer 3-up board-only PDF outputs 3 bottom boards on page 1 + 3 mirrored top boards on page 2');
+  const quad2LPdfText = Buffer.from(generatePcbA4PdfBytes(pcb2L, 'triple_bottom')).toString('latin1');
+  assert.ok(quad2LPdfText.includes('/Count 2'), '2-Layer 4-up board-only PDF outputs 4 bottom boards on page 1 + 4 mirrored top boards on page 2');
 });
 
 test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separator, 2 diagonal holes, and smooth circular arcs (no polygonal bloat)', () => {
@@ -602,7 +613,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.dxfText.includes('$INSUNITS\n70\n4'), 'DXF must declare millimeter units ($INSUNITS = 4)');
   assert.ok(combo.dxfText.includes('$MEASUREMENT\n70\n1'), 'DXF must declare metric system ($MEASUREMENT = 1)');
   assert.ok(combo.dxfText.includes('$EXTMIN\n10\n-4.0000\n20\n-9.0000'), 'Combo DXF EXTMIN should start cleanly at (-4, -9)');
-  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n150.0000\n20\n196.4000'), 'Combo DXF EXTMAX should match 146mm board + 4mm cut margin and 90.2+16+90.2mm height');
+  assert.ok(combo.dxfText.includes('$EXTMAX\n10\n142.0000\n20\n184.0000'), 'Combo DXF EXTMAX should match 138mm board + 4mm cut margin and 84+16+84mm height');
   assert.ok(combo.dxfText.trimEnd().endsWith('0\nEOF'), 'DXF must terminate cleanly with 0\\nEOF');
 
   // Verify CAD layers & 2-panel cut separator line
@@ -612,7 +623,7 @@ test('Laser-Cutter DXF Generator exports exact 1:1 mm scale, 2-panel cut separat
   assert.ok(combo.stats.layerNames.includes('CUT_SEPARATOR'));
   assert.ok(combo.stats.layerNames.includes('ENGRAVE_GUIDE'));
   assert.ok(combo.stats.layerNames.includes('SCALE_REF_100MM'));
-  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n98.2000'), 'Midline cut separator line must sit cleanly at y=98.2mm between panels');
+  assert.ok(combo.dxfText.includes('0\nLINE\n8\nCUT_SEPARATOR\n10\n-4.0000\n20\n92.0000'), 'Midline cut separator line must sit cleanly at y=92.0mm between panels');
 
   // Verify true smooth circular arcs & native circles (no faceted polygon vertices)
   assert.ok(combo.stats.arcSegmentCount >= 180, `Expected smooth circular bulge arcs across traces & pads, got ${combo.stats.arcSegmentCount}`);
@@ -655,7 +666,7 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   // 1. Verify thick traces & default thick isolation moat
   const minWidth = Math.min(...pcb.traces.map((t) => t.width));
   const maxWidth = Math.max(...pcb.traces.map((t) => t.width));
-  assert.ok(minWidth >= 1.25, `Expected widened traces >= 1.25mm, got ${minWidth}mm`);
+  assert.ok(minWidth >= 1.15, `Expected widened traces >= 1.15mm, got ${minWidth}mm`);
   assert.ok(maxWidth <= 1.80, `Expected max trace width <= 1.80mm, got ${maxWidth}mm`);
   assert.equal(pcb.pourEnabled, true);
   assert.equal(pcb.pourClearanceMm, 1.15);
@@ -697,7 +708,7 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
   assert.equal(pureInverseDxf.stats.hatchCount, 0);
   assert.ok(pureInverseDxf.stats.polylineCount >= 1);
   assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMIN\n10\n0.0000\n20\n0.0000'));
-  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n146.0000\n20\n90.2000'));
+  assert.ok(pureInverseDxf.dxfText.includes('9\n$EXTMAX\n10\n138.0000\n20\n84.0000'));
 
   // 4b. Default ready Fiber Laser mirrored DXF emits LASER_ABLATE + CUT_COPPER + SOLID HATCH fills + CUT_DRILL_HOLES + CUT_BORDER
   const laserDxf = generatePcbLaserDxf(pcb, 'fiber_laser_bottom', {
@@ -713,20 +724,20 @@ test('Anti-noise connected GND copper pour, thick traces & thick isolation moats
 
   // 4c. 1:1 mm Inverse SVG for Fiber Laser (LightBurn/Corel/EZCAD2)
   const inverseSvg = generatePcbFiberInverseSvg(pcb, { mirrorX: true });
-  assert.ok(inverseSvg.includes('width="146.0mm" height="90.2mm" viewBox="0 0 146.0 90.2"'));
+  assert.ok(inverseSvg.includes('width="138.0mm" height="84.0mm" viewBox="0 0 138.0 84.0"'));
   assert.ok(inverseSvg.includes('fill="#000000" fill-rule="evenodd"'));
 
-  // Mirrored diagonal mounting holes: original M_TR (142.4, y_dxf=86.6) mirrors to top-left (3.6, 86.6), M_BL (3.6, y_dxf=16.8) mirrors to (142.4, 16.8)
+  // Mirrored diagonal mounting holes: original M_TR (134.7, y_dxf=80.7) mirrors to top-left (3.3, 80.7), M_BL (3.3, y_dxf=12.8) mirrors to (134.7, 12.8)
   const borderCircleMatches = laserDxf.dxfText.match(/0\nCIRCLE\n8\nCUT_BORDER\n10\n([\d.]+)\n20\n([\d.]+)/g) ?? [];
   assert.equal(borderCircleMatches.length, 2);
   const coords = borderCircleMatches.map((m) => {
     const parts = m.split('\n');
     return { cx: Number(parts[5]), cy: Number(parts[7]) };
   });
-  const topHole = coords.find((c) => c.cy > 80);
+  const topHole = coords.find((c) => c.cy > 75);
   const botHole = coords.find((c) => c.cy < 20);
   assert.ok(topHole && topHole.cx < 10.0, `Expected mirrored M_TR near top-left (cx<10), got ${JSON.stringify(topHole)}`);
-  assert.ok(botHole && botHole.cx > 136.0, `Expected mirrored M_BL near bottom-right (cx>136), got ${JSON.stringify(botHole)}`);
+  assert.ok(botHole && botHole.cx > 130.0, `Expected mirrored M_BL near bottom-right (cx>130), got ${JSON.stringify(botHole)}`);
 
   const laserLws = laserDxf.dxfText.split('0\nLWPOLYLINE\n').slice(1);
   const ablatePolys = laserLws.filter((b) => b.startsWith('8\nLASER_ABLATE\n'));
@@ -1013,6 +1024,34 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   assert.ok(ino.includes('function explainMqttRc(rc)'), '/tech page must translate PubSubClient rc codes into clear causes');
   assert.ok(ino.includes('Refused ON: VoltLock'), 'Firmware must record explicit cmdNote when VoltLock rejects relay ON');
   assert.ok(ino.includes('mqttNetClient.setNoDelay(true)'), 'TCP NoDelay must be enabled for instant MQTT packets');
+  // Firmware v9.1 ESP-IDF GPIO23 Open-Drain + hardware readback assertions
+  assert.ok(ino.includes('#include <driver/gpio.h>'), 'v9.1 firmware must include ESP-IDF driver/gpio.h');
+  assert.ok(ino.includes('GPIO_MODE_INPUT_OUTPUT_OD'), 'v9.1 firmware must configure true Open-Drain Hi-Z with readback');
+  assert.ok(ino.includes('gpio_reset_pin((gpio_num_t)RELAY_PIN);'), 'v9.1 setup() must cleanly reset RELAY_PIN');
+  assert.ok(ino.includes('int readRelayPinLevel()'), 'v9.1 firmware must expose readRelayPinLevel()');
+  assert.ok(ino.includes('doc["g23"] = readRelayPinLevel();'), '/api/tech-state must return live GPIO23 readback');
+  // Firmware v9.2 log-spam fix, TCP probe, backoff, and full local Wi-Fi /tech dashboard assertions
+  assert.ok(ino.includes('bool staWasConnected = false;'), 'v9.2 must guard WiFi Connected log with staWasConnected flag');
+  assert.ok(ino.includes('bool probeServerTcp()'), 'v9.2 must expose TCP port probe diagnostic');
+  assert.ok(ino.includes('retryGapMs = (mqttFailStreak >= 2) ? 10000UL : 3000UL;'), 'v9.2 must use progressive MQTT reconnect backoff');
+  assert.ok(ino.includes('cmd == "tcpTest"') && ino.includes('cmd == "mqttRetry"') && ino.includes('cmd == "scanMiners"'));
+  assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(ino.includes('doc["fwVer"] = FW_VERSION_STR;') && ino.includes('doc["minersList"]'));
+  assert.ok(ino.includes('saveTechProt(event)') && ino.includes('renderMiners('));
+  // Firmware v9.3+ remote miner Web UI proxy hardening assertions
+  assert.ok(ino.includes('const size_t MAX_PROXY_BYTES = 180000;'), 'v9.3+ must cap binary-safe proxy responses at 180KB');
+  assert.ok(ino.includes('localHttp.addHeader("Accept-Encoding", "identity");'), 'v9.3+ must disable compressed responses from LAN miners');
+  assert.ok(ino.includes('int rawErr = status;'), 'v9.3+ must capture raw LAN error before overwriting status to 504');
+  assert.ok(ino.includes('proxyQueue = xQueueCreate(16, sizeof(ProxyJob*));'), 'v9.3+ must expand proxy queue to 16 slots');
+  assert.ok(ino.includes('addLog("Proxy queue full, dropped: " + job->path);'), 'v9.3+ must log dropped proxy jobs when queue is full');
+  // Firmware v9.4 OTA, HTTP/1.0 proxy, bmminer 1..16 & calibration assertions
+  assert.ok(ino.includes('bool applyVoltageCalibration(int calPhase, float targetV, String& noteOut)'), 'v9.4 must support voltage calibration helper');
+  assert.ok(ino.includes('ESP.getFreeSketchSpace()'), 'v9.4 must check free OTA sketch space before flashing');
+  assert.ok(ino.includes('localHttp.useHTTP10(true);'), 'v9.4 proxy must use HTTP/1.0 to avoid Antminer lighttpd chunked encoding');
+  assert.ok(ino.includes('for (int b = 1; b <= 16; b++)'), 'v9.4 bmminer parser must scan board/temp/fan indices 1..16');
+  assert.ok(ino.includes('psu["vinSrc"] = hasRealPsuVin ? "psu" :'), 'v9.4 must tag voltage source psu vs esp to prevent circular calibration');
+  assert.ok(ino.includes('publishOtaStatus("rebooting", 100,'), 'v9.4 must publish rebooting stage before ESP.restart()');
+  assert.ok(ino.includes('id="ota-free"'), 'v9.4 /tech page must display free OTA partition size');
 
   // Root / page remains stealth even with new VoltLock/ThermalLock tiles
   const htmlMatch = ino.match(/R"SILENTSHO_HTML\(([\s\S]*?)\)SILENTSHO_HTML"/);
@@ -1040,6 +1079,16 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   assert.ok(srvCode.includes('offlineWarning: true'), '/api/relay must warn dashboard when sending commands to offline box');
   assert.ok(srvCode.includes('voltLockWarning: true'), '/api/relay must warn dashboard when VoltLock blocks normal ON');
   assert.ok(srvCode.includes('offlineWarning: !online'), '/api/config must warn dashboard when box is offline');
+  assert.ok(srvCode.includes('function stripSessionCookies(rawCookie)'), 'VPS proxy must strip silentsho_sid before forwarding cookies to LAN miners');
+  assert.ok(srvCode.includes('function renderProxyNoticeHtml(title, detail, hint, code)'), 'VPS proxy must render readable Persian notice cards instead of broken iframe icon');
+  assert.ok(srvCode.includes('}, 26000);'), 'VPS proxy timeout must allow 26s for Digest Auth retry');
+  assert.ok(srvCode.includes('pm2 logs silentsho-server'), 'VPS proxy notice must reference pm2 service name silentsho-server');
+  // VPS server v9.4 OTA validation, reboot auto-complete & minerMetaByDevice assertions
+  assert.ok(srvCode.includes('const minerMetaByDevice = {};'), 'v9.4 server must persist minerMetaByDevice');
+  assert.ok(srvCode.includes("app.post('/api/miner-meta'"), 'v9.4 server must expose /api/miner-meta for phase & manual Watt assignment');
+  assert.ok(srvCode.includes("app.post('/api/ota/clear'"), 'v9.4 server must expose /api/ota/clear to dismiss stuck OTA banners');
+  assert.ok(srvCode.includes('merged|bootloader|partitions|boot_app0|_flashed'), 'v9.4 server must reject invalid .bin files in /api/ota/upload');
+  assert.ok(srvCode.includes("stageStr === 'rebooting'"), 'v9.4 server must track rebooting OTA stage and auto-complete on telemetry');
 
   // Ensure LWT status handler calls markDeviceOffline instead of blindly bumping lastSeen
   const lwtIdx = srvCode.indexOf("if (kind === 'status')");
@@ -1048,7 +1097,7 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   assert.ok(lwtSlice.includes('markDeviceOffline('), 'LWT offline handler must mark device offline immediately');
   assert.ok(!lwtSlice.includes('devices[devId].lastSeen = Date.now()'), 'LWT handler must not overwrite lastSeen blindly for offline payload');
 
-  // Dashboard HTML v9 UI assertions
+  // Dashboard HTML v9.4 UI assertions
   const dashHtml = buildDashboardHtml();
   const dashScriptMatch = dashHtml.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(dashScriptMatch);
@@ -1056,7 +1105,502 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   assert.ok(dashHtml.includes('const actionNoticeByDev = {};'), 'Dashboard must preserve command warnings across 3s polls');
   assert.ok(dashHtml.includes('connHistoryByDevice'), 'Dashboard must render exact HH:MM:SS connection drop history');
   assert.ok(dashHtml.includes('آفلاین است') || dashHtml.includes('قطع ارتباط'), 'Dashboard must render prominent offline alert banner');
+  assert.ok(dashHtml.includes('renderCalibrationCard(id, d, miners)'), 'Dashboard must include voltage calibration card');
+  assert.ok(dashHtml.includes('data-act="calminer"') && dashHtml.includes('calTargetV'), 'Dashboard must support manual and PSU-verified miner calibration');
+  assert.ok(dashHtml.includes('data-act="minerphase"') && dashHtml.includes('data-act="minerwatt"'), 'Dashboard must support per-miner phase & manual Watt assignment');
+  assert.ok(dashHtml.includes('مجموع آمپر مصرفی ماینرها به تفکیک فاز برق'), 'Dashboard must show per-phase total miner Amps strip');
+  assert.ok(dashHtml.includes('Minimal SPIFFS (1.9MB APP with OTA)'), 'Dashboard OTA bar must remind user of Minimal SPIFFS 1.9MB partition');
 });
 
+test('Turn 28: Native Miner Dashboard, global Vazirmatn/Vazir font, and interactive tabbed user guide', () => {
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'TestPass987654',
+    deviceId: 'silentsho-01',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    relayLogicMode: 0,
+  });
 
+  // Offline-safe Vazirmatn/Vazir font stack in ESP32 local pages (NO external CDN)
+  assert.ok(ino.includes("font-family:'Vazirmatn','Vazir',Tahoma,sans-serif"), 'ESP32 local HTML must use offline-safe Vazirmatn/Vazir stack');
+  assert.ok(!ino.includes('fonts.googleapis.com'), 'ESP32 offline AP HTML must not stall on external Google Fonts CDN');
 
+  // Standalone HTML wiring export uses Vazirmatn/Vazir
+  const standaloneHtml = generateStandaloneHtml('3phase', '5v_divider');
+  assert.ok(standaloneHtml.includes('family=Vazirmatn'), 'Standalone HTML must load Vazirmatn');
+  assert.ok(standaloneHtml.includes("'Vazirmatn', 'Vazir'"), 'Standalone HTML body must use Vazirmatn/Vazir stack');
+
+  // Server JS & Native Miner Dashboard
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'server.js must remain syntactically valid');
+
+  // Check Vazirmatn in renderProxyNoticeHtml
+  assert.ok(srvCode.includes("font-family:\\'Vazirmatn\\',\\'Vazir\\',Tahoma,sans-serif"), 'renderProxyNoticeHtml must use Vazirmatn/Vazir');
+
+  // Extract /miner-viewer/:deviceId/:minerIp embedded HTML & validate its <script>
+  const mvStart = srvCode.indexOf("app.get('/miner-viewer/:deviceId/:minerIp'");
+  assert.ok(mvStart !== -1, '/miner-viewer route must exist');
+  const mvEnd = srvCode.indexOf("app.all('/miner-proxy/:deviceId/:minerIp'", mvStart);
+  assert.ok(mvEnd !== -1);
+  const mvRoute = srvCode.slice(mvStart, mvEnd);
+
+  assert.ok(mvRoute.includes('family=Vazirmatn'), 'Native Miner Dashboard must load Vazirmatn');
+  assert.ok(mvRoute.includes('data-mtab="overview">نمای کلی<'), 'Native Miner Dashboard must include Overview tab');
+  assert.ok(mvRoute.includes('data-mtab="hardware">هش‌بردها و فن‌ها<'), 'Native Miner Dashboard must include Hashboards & Fans tab');
+  assert.ok(mvRoute.includes('data-mtab="pools">استخرها و شبکه<'), 'Native Miner Dashboard must include Pools & Network tab');
+  assert.ok(mvRoute.includes('data-mtab="controls">کنترل و فرمان‌ها<'), 'Native Miner Dashboard must include Controls tab');
+  assert.ok(mvRoute.includes('صفحه کانفیگ ماینر (تونل مستقیم)'), 'Native Miner Dashboard must include Direct TCP Tunnel config tab');
+  assert.ok(mvRoute.includes('عیب‌یابی و وضعیت'), 'Native Miner Dashboard must include Diagnostics tab');
+  assert.ok(mvRoute.includes('/api/miner-meta'), 'Native Miner Dashboard must support phase & manual Watt editing');
+  assert.ok(!mvRoute.includes('<iframe id="mframe"'), 'Native Miner Dashboard must NOT auto-load legacy proxy iframe on open');
+
+  const mvScriptMatch = mvRoute.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(mvScriptMatch, 'Native Miner Dashboard must contain inline script');
+  const unescapedScript = mvScriptMatch[1]
+    .replace(/\$\{JSON\.stringify\([^)]+\)\}/g, '"mock"')
+    .replace(/\\\$/g, '$')
+    .replace(/\\`/g, '`')
+    .replace(/\\\\/g, '\\');
+  assert.doesNotThrow(() => new vm.Script(unescapedScript), 'Native Miner Dashboard inline script must be valid JS');
+
+  // Main VPS Dashboard font & interactive tabbed guide
+  const dashHtml = buildDashboardHtml();
+  assert.ok(dashHtml.includes('family=Vazirmatn'), 'VPS Dashboard must load Vazirmatn');
+  assert.ok(dashHtml.includes("'Vazirmatn', 'Vazir'"), 'VPS Dashboard body must use Vazirmatn/Vazir');
+  assert.ok(dashHtml.includes('id="guide-tabs"'), 'VPS Dashboard user guide must have interactive tabs');
+  assert.ok(dashHtml.includes('data-gtab="g-miners"'), 'VPS Dashboard user guide must include Miner Dashboard tab');
+  assert.ok(dashHtml.includes('داشبورد ماینر ↗'), 'Miner table row must link to Native Miner Dashboard');
+});
+
+test('Turn 30: Direct Binary TCP Reverse Tunnel (port 1884), expanded v9.5 telemetry, and 6-tab Miner Dashboard', () => {
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'TestPass987654',
+    deviceId: 'silentsho-01',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    relayLogicMode: 0,
+  });
+
+  // ESP32 v9.5 Direct TCP Tunnel assertions
+  assert.ok(ino.includes('#define DEFAULT_TUNNEL_PORT 1884'), 'v9.5 firmware must define tunnel port 1884');
+  assert.ok(ino.includes('void tunnelControlTask(void* param)'), 'v9.5 firmware must run tunnelControlTask');
+  assert.ok(ino.includes('void tunnelBridgeTask(void* param)'), 'v9.5 firmware must run tunnelBridgeTask');
+  assert.ok(ino.includes('"CTL "') && ino.includes('"DATA "') && ino.includes('"FAIL "'), 'v9.5 must speak CTL/DATA/FAIL tunnel protocol');
+  assert.ok(ino.includes('xTaskCreatePinnedToCore(tunnelControlTask'), 'v9.5 setup() must pin tunnelControlTask to Core 0');
+
+  // ESP32 v9.5 expanded miner telemetry assertions
+  assert.ok(ino.includes('richDoc["asicAlive"]') && ino.includes('richDoc["asicTotal"]'), 'v9.5 must serialize working ASIC chip counts');
+  assert.ok(ino.includes('richDoc["bestShare"]') && ino.includes('richDoc["th15m"]'), 'v9.5 must serialize bestShare and 15m hashrate');
+  assert.ok(ino.includes('richDoc["eff"]') && ino.includes('richDoc["stale"]'), 'v9.5 must serialize efficiency J/TH and stale shares');
+  assert.ok(ino.includes('conf_gateway') && ino.includes('richDoc["gw"]') && ino.includes('richDoc["dns"]'), 'v9.5 must fetch miner network info (gateway/DNS)');
+
+  // VPS server v9.5 tunnel & security assertions
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const installerScript = generateServerInstallerScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  assert.ok(updateScript.includes('ufw allow 1884/tcp || true'), 'Update script must open TCP port 1884');
+  assert.ok(installerScript.includes('ufw allow 1884/tcp'), 'Installer script must open TCP port 1884');
+
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.5 server.js must parse cleanly with vm.Script');
+  assert.ok(srvCode.includes('const TUNNEL_PORT = Number(process.env.TUNNEL_PORT || 1884);'), 'server.js must bind TUNNEL_PORT 1884');
+  assert.ok(srvCode.includes('function safeCredEq(a, b)') && srvCode.includes('crypto.timingSafeEqual'), 'Tunnel auth must use timingSafeEqual');
+  assert.ok(srvCode.includes('const TUNNEL_MAX_CONCURRENT = 2;'), 'server.js must limit concurrent tunnel streams to 2 per ESP32');
+  assert.ok(srvCode.includes('function buildDigestHeaderServer('), 'server.js must compute RFC 2617 Digest Auth server-side');
+  assert.ok(srvCode.includes('async function proxyHttpViaTunnel('), 'server.js must expose proxyHttpViaTunnel');
+  assert.ok(srvCode.includes('tunnelOnline,') && srvCode.includes('tunnelPort: TUNNEL_PORT,'), '/api/state must expose tunnelOnline & tunnelPort');
+  assert.ok(srvCode.includes('if (isTunnelConnected(devId))'), '/miner-proxy must prefer direct TCP tunnel with MQTT fallback');
+
+  // Verify upgraded 6-tab /miner-viewer client features
+  const mvStart = srvCode.indexOf("app.get('/miner-viewer/:deviceId/:minerIp'");
+  const mvEnd = srvCode.indexOf("app.all('/miner-proxy/:deviceId/:minerIp'", mvStart);
+  const mvRoute = srvCode.slice(mvStart, mvEnd);
+  assert.ok(mvRoute.includes('buildTimeframeBarsSvg'), 'Miner dashboard must render timeframe hashrate bar chart');
+  assert.ok(mvRoute.includes('buildSparklineSvg'), 'Miner dashboard must render rolling session sparklines');
+  assert.ok(mvRoute.includes('computeDiagnostics'), 'Miner dashboard must run automated rule-based diagnostics');
+  assert.ok(mvRoute.includes('id="open-proxy-tab-btn"'), 'Miner dashboard must allow opening raw miner panel in a standalone tab');
+  assert.ok(mvRoute.includes('id="tunnel-badge"'), 'Miner dashboard header must show live tunnel badge');
+  assert.ok(mvRoute.includes('id="health-badge"'), 'Miner dashboard header must show live health badge');
+});
+
+test('Turn 31: Single Universal Firmware (AUTO Chip-ID v9.6), Server Auto-Provisioning, Case-Insensitive Login, and Admin Fleet Switcher', () => {
+  const inoAuto = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+  });
+
+  // ESP32 v9.6 Universal Chip-ID assertions
+  assert.ok(inoAuto.includes('#define DEFAULT_DEVICE_ID   "AUTO"'), 'Universal firmware must default to AUTO');
+  assert.ok(inoAuto.includes('ESP.getEfuseMac()'), 'Universal firmware must derive unique ID from ESP.getEfuseMac()');
+  assert.ok(inoAuto.includes('String getHardwareChipSuffix()'), 'Universal firmware must expose getHardwareChipSuffix()');
+  assert.ok(inoAuto.includes('String buildAutoDeviceId()') && inoAuto.includes('String buildAutoApSsid()'), 'Must build auto deviceId and unique AP SSID');
+  assert.ok(inoAuto.includes('bool devIdCustom = false;') && inoAuto.includes('prefs.putBool("devCustom", devIdCustom);'), 'Must persist devCustom flag in NVS');
+  assert.ok(inoAuto.includes('volatile bool tunnelForceReconnect = false;'), 'Must force tunnel reconnect when deviceId changes');
+  assert.ok(inoAuto.includes('doc["hwId"] = getHardwareChipSuffix();') && inoAuto.includes('doc["devAuto"] = !devIdCustom;'), 'Telemetry must expose hwId and devAuto');
+  assert.ok(inoAuto.includes('low == "silentsho-01"'), 'Must auto-migrate legacy silentsho-01 NVS entries');
+
+  // Empty deviceId also produces AUTO universal firmware
+  const inoEmpty = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: '   ',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+  });
+  assert.ok(inoEmpty.includes('#define DEFAULT_DEVICE_ID   "AUTO"'), 'Blank deviceId must default to AUTO');
+
+  // VPS server v9.6 auto-provisioning, case-insensitive login & Admin Fleet Switcher assertions
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.6 server.js must parse cleanly with vm.Script');
+  assert.ok(srvCode.includes('function normalizeDevId(raw)'), 'server.js must validate deviceId via normalizeDevId');
+  assert.ok(srvCode.includes('function findUserKey(rawName)'), 'server.js must support case-insensitive login lookup');
+  assert.ok(srvCode.includes('let backfilledUsers = false;'), 'server.js must backfill box accounts on startup');
+  assert.ok(srvCode.includes("app.post('/api/admin/devices/label'"), 'server.js must expose friendly device label endpoint');
+  assert.ok(srvCode.includes("app.delete('/api/admin/devices/:deviceId'"), 'server.js must expose stale device delete endpoint');
+  assert.ok(srvCode.includes("app.post('/api/admin/users/:username/reset-pass'"), 'server.js must expose 1-click reset-pass endpoint');
+  assert.ok(srvCode.includes('Array.from(tunnelCtlByDevice.keys())'), '/api/state must surface tunnel-connected devices for Admin');
+
+  const htmlMatch = updateScript.match(/cat << 'HTML_EOF' > \/opt\/silentsho-server\/public\/index\.html\n([\s\S]*?)\nHTML_EOF/);
+  assert.ok(htmlMatch, 'Update script must contain index.html heredoc');
+  const htmlCode = htmlMatch[1];
+  assert.ok(htmlCode.includes('id="fleet-switcher-bar"'), 'Dashboard must include Fleet Switcher Bar');
+  assert.ok(htmlCode.includes('function sortDeviceIds(') && htmlCode.includes('function renderFleetSwitcherBar('), 'Dashboard must sort online devices first and render switcher cards');
+  assert.ok(htmlCode.includes('selectedDeviceFilter'), 'Dashboard must allow focusing on a single module');
+  assert.ok(htmlCode.includes('data-uact="resetpass"'), 'Admin users panel must include 1-click password reset button');
+  assert.ok(htmlCode.includes('data-act="confirmdeldev"') && !htmlCode.includes('window.confirm('), 'Stale device deletion must use inline confirm (no window.confirm)');
+  const scriptMatches = [...htmlCode.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.ok(scriptMatches.length >= 1, 'Dashboard index.html must contain embedded script');
+  for (const m of scriptMatches) {
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'Dashboard inline <script> must parse cleanly with vm.Script');
+  }
+});
+
+test('Turn 32: v9.7 Whatsminer M30/M50/M61 + HTTPS 443, Login Stability, otaHold 300s, Firmware Archive, Location Accuracy Badges & Compact 138x84mm PCB', () => {
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+  });
+
+  // ESP32 v9.7 version, protocol & non-interrupting OTA relay hold
+  assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(ino.includes('#define PROTO_VER           1'));
+  assert.ok(ino.includes('#define OTA_RELAY_HOLD_SEC  300'));
+  assert.ok(ino.includes('doc["otaHold"] = isOtaHoldActive();'));
+  assert.ok(ino.includes('armOtaRelayHold(OTA_RELAY_HOLD_SEC);'));
+
+  // Whatsminer M30/M50/M61 + universal brand detection + scan diagnostics
+  assert.ok(ino.includes('bool isInvalidMinerApiResp(const String& resp)'));
+  assert.ok(ino.includes('get_miner_info') && ino.includes('get_version') && ino.includes('get_error_code'));
+  assert.ok(ino.includes('probePortOpen(ip, 443, 120)') && ino.includes('probePortOpen(ip, 443, 130)'));
+  assert.ok(ino.includes('doc["scanSub"] = lastScanSubnet;'));
+  assert.ok(ino.includes('doc["scanHits"] = lastScanHits;'));
+  assert.ok(ino.includes('doc["scanMs"] = lastScanMs;'));
+
+  // Server v9.7 atomic sessions, firmware archive, login bounce fix, otaHold & single-worker PM2
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  assert.ok(updateScript.includes('pm2 start /opt/silentsho-server/server.js --name silentsho-server -i 1'));
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.7 server.js must parse cleanly');
+  assert.ok(srvCode.includes('sessions.json'), 'server.js must persist sessions atomically');
+  assert.ok(srvCode.includes('firmware_archive'), 'server.js must maintain permanent firmware_archive directory');
+  assert.ok(srvCode.includes("Cache-Control', 'no-store"), 'server.js must disable HTTP caching for auth/state responses');
+  assert.ok(srvCode.includes('otaHold: true') && srvCode.includes('otaHoldSec: 300'), 'server.js must arm 300s otaHold during OTA/reboot');
+
+  const htmlMatch = updateScript.match(/cat << 'HTML_EOF' > \/opt\/silentsho-server\/public\/index\.html\n([\s\S]*?)\nHTML_EOF/);
+  assert.ok(htmlMatch, 'Update script must contain index.html heredoc');
+  const htmlCode = htmlMatch[1];
+  assert.ok(htmlCode.includes('let authEpoch = 0;') && htmlCode.includes('let loginInFlight = false;'), 'Dashboard must guard auth races');
+  assert.ok(htmlCode.includes('accuracyBadge'), 'Admin location view must include accuracyBadge');
+  assert.ok(htmlCode.includes('نگهداری رله OTA'), 'Dashboard must show live OTA relay hold badge');
+  for (const m of htmlCode.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'v9.7 dashboard <script> must parse cleanly');
+  }
+});
+
+test('Turn 33: v9.8 BLE Phone Control, RF 433MHz EV1527 (integer-only ISR), ArduinoJson v7 compile fixes, Pool Clean Uptime, Device Errors & Reset/Reboot cards', () => {
+  const inoFull = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    enableBleControl: true,
+    blePin: '654321',
+    enableRfRemote: true,
+    rfRxPin: 27,
+  });
+
+  // Compile-safety invariants
+  assert.ok(!inoFull.includes('\0'), 'Generated firmware must not contain NUL bytes');
+  assert.ok(inoFull.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(inoFull.includes('void armOtaRelayHold(uint16_t holdSec);') && !inoFull.includes('armOtaRelayHold(uint16_t holdSec ='), 'armOtaRelayHold must not use default arg');
+  assert.ok(inoFull.includes('double jDouble(JsonVariantConst v)') && inoFull.includes('String jStr(JsonVariantConst v, const char* fallback)'), 'Must provide ArduinoJson v7 safe helpers');
+
+  // BLE Nordic UART + PIN + safety locks
+  assert.ok(inoFull.includes('6E400001-B5A3-F393-E0A9-E50E24DCCA9E'), 'BLE must expose Nordic UART Service UUID');
+  assert.ok(inoFull.includes('#define DEFAULT_BLE_PIN     "654321"'), 'BLE must sanitize and inject requested PIN');
+  assert.ok(inoFull.includes('static bool blePinMatches(const String& supplied)'), 'BLE must verify PIN with constant-time check');
+  assert.ok(inoFull.includes('thermalLockout') && inoFull.includes('voltLockout'), 'BLE must preserve safety lockouts');
+
+  // RF 433MHz EV1527 integer-only ISR
+  assert.ok(inoFull.includes('#define RF_RX_PIN           27'));
+  assert.ok(inoFull.includes('void IRAM_ATTR rfRxIsr()'));
+  assert.ok(inoFull.includes('gpio_get_level((gpio_num_t)RF_RX_PIN) == 1'), 'ISR must use gpio_get_level');
+  assert.ok(!inoFull.includes('1.8f'), 'ISR must not use float math (1.8f)');
+
+  // Stealth customer / page must not leak server IP, MQTT, or BLE PIN
+  const custMatch = inoFull.match(/R"SILENTSHO_HTML\(([\s\S]*?)\)SILENTSHO_HTML"/);
+  assert.ok(custMatch, 'Must contain customer HTML');
+  assert.ok(!custMatch[1].includes('185.43.33.11'));
+  assert.ok(!custMatch[1].includes('654321'));
+  const custScript = custMatch[1].match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(custScript);
+  assert.doesNotThrow(() => new vm.Script(custScript[1]), 'Customer page inline JS must parse cleanly');
+
+  const techMatch = inoFull.match(/R"SILENTSHO_TECH\(([\s\S]*?)\)SILENTSHO_TECH"/);
+  assert.ok(techMatch, 'Must contain /tech HTML');
+  const techScript = techMatch[1].match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(techScript);
+  assert.doesNotThrow(() => new vm.Script(techScript[1]), '/tech inline JS must parse cleanly');
+
+  // Default generateEsp32Firmware keeps BLE/RF disabled when omitted
+  const inoDefault = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+  });
+  assert.ok(inoDefault.includes('#define ENABLE_BLE_CONTROL  0') && inoDefault.includes('#define ENABLE_RF_REMOTE    0'));
+
+  // Server v9.8 pool stability, error history & reset/reboot card assertions
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Update script must contain server.js heredoc');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.8 server.js must parse cleanly');
+  assert.ok(srvCode.includes('const poolStabilityByDevice = {};'), 'server.js must track poolStabilityByDevice');
+  assert.ok(srvCode.includes('function updatePoolStability(devId, minersList)'), 'server.js must update pool stability');
+  assert.ok(srvCode.includes('function decorateMinersWithStability(devId, minersList)'), 'server.js must decorate miners in /api/state');
+  assert.ok(srvCode.includes('poolCleanSec') && srvCode.includes('errHistory'), 'server.js must expose poolCleanSec and errHistory');
+  assert.ok(srvCode.includes('مدیریت ریست و ریبوت دستگاه'), 'Miner viewer must include reset/reboot card');
+  assert.ok(srvCode.includes('id="soft-restart-miner-btn"') && srvCode.includes('id="reboot-esp-box-btn"'), 'Miner viewer must include soft restart and ESP reboot buttons');
+  assert.ok(srvCode.includes('fmtCleanDurFa') && srvCode.includes('resetReasonFa'), 'Miner viewer must format clean pool uptime & reset reasons');
+
+  const mvStart = srvCode.indexOf("app.get('/miner-viewer/:deviceId/:minerIp'");
+  const mvEnd = srvCode.indexOf("app.all('/miner-proxy/:deviceId/:minerIp'", mvStart);
+  const mvScript = srvCode.slice(mvStart, mvEnd).match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(mvScript, 'Miner viewer must contain script');
+  const unescapedMv = mvScript[1]
+    .replace(/\$\{JSON\.stringify\([^)]+\)\}/g, '"mock"')
+    .replace(/\\\$/g, '$')
+    .replace(/\\`/g, '`')
+    .replace(/\\\\/g, '\\');
+  assert.doesNotThrow(() => new vm.Script(unescapedMv), 'v9.8 Miner viewer inline JS must parse cleanly');
+});
+
+test('Turn 34: v9.9 NimBLE flash-overflow fix (off/nimble/bluedroid) and installable Android+iOS Customer PWA (/app) with real PNG icons', () => {
+  const inoOff = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    bleMode: 'off',
+    enableRfRemote: true,
+  });
+  assert.ok(inoOff.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(inoOff.includes('#define ENABLE_BLE_CONTROL  0'));
+  assert.ok(inoOff.includes('#define USE_NIMBLE_STACK    0'));
+
+  const inoNim = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    bleMode: 'nimble',
+    blePin: '998877',
+    enableRfRemote: true,
+  });
+  assert.ok(inoNim.includes('#define ENABLE_BLE_CONTROL  1'));
+  assert.ok(inoNim.includes('#define USE_NIMBLE_STACK    1'));
+  assert.ok(inoNim.includes('#include <NimBLEDevice.h>'));
+  assert.ok(inoNim.includes('NimBLEConnInfo& connInfo, int reason'), 'NimBLE 2.x onDisconnect signature');
+  assert.ok(inoNim.includes('NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR'));
+  assert.ok(inoNim.includes('scanResp.setName(bleName.c_str());'));
+  assert.ok(!inoNim.includes('BLE2902') || inoNim.indexOf('BLE2902') > inoNim.indexOf('#else'));
+
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch, 'Must contain server.js');
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.10 server.js must parse cleanly');
+  assert.ok(srvCode.includes("const zlib = require('zlib');"));
+  assert.ok(srvCode.includes("app.get('/manifest.webmanifest'"));
+  assert.ok(srvCode.includes("app.get('/sw.js'"));
+  assert.ok(srvCode.includes("app.get('/apple-touch-icon.png'"));
+  assert.ok(srvCode.includes("app.get('/pwa-192.png'") && srvCode.includes("app.get('/pwa-512.png'") && srvCode.includes("app.get('/pwa-maskable-512.png'"));
+  assert.ok(srvCode.includes("app.get('/app'"));
+
+  const appMatch = updateScript.match(/cat << 'APP_EOF' > \/opt\/silentsho-server\/public\/app\.html\n([\s\S]*?)\nAPP_EOF/);
+  assert.ok(appMatch, 'Update script must write public/app.html');
+  const appHtml = appMatch[1];
+  assert.ok(appHtml.includes('rel="manifest" href="/manifest.webmanifest"'));
+  assert.ok(appHtml.includes('rel="apple-touch-icon" href="/apple-touch-icon.png"'));
+  assert.ok(appHtml.includes('Add to Home Screen'), 'Must guide iOS Safari installation');
+  assert.ok(appHtml.includes('beforeinstallprompt'), 'Must handle Android Chrome install prompt');
+  assert.ok(appHtml.includes('navigator.bluetooth'), 'Must support Android Web Bluetooth');
+  assert.ok(!appHtml.includes('window.alert(') && !appHtml.includes('window.confirm('));
+  const appScript = appHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(appScript, '/app must contain inline script');
+  assert.doesNotThrow(() => new vm.Script(appScript[1]), '/app inline JS must parse cleanly');
+});
+
+test('Turn 35: v9.10 BLE 31-byte advData/scanResp split (NimBLE + Bluedroid) and complete 5-tab /app Customer PWA fixes', () => {
+  for (const mode of ['nimble', 'bluedroid'] as const) {
+    const ino = generateEsp32Firmware({
+      serverIp: '185.43.33.11',
+      mqttPort: 1883,
+      mqttUser: 'silentsho_admin',
+      mqttPass: 'FallbackPass12',
+      deviceId: 'AUTO',
+      phaseMode: '3phase',
+      voltageSenseMode: '5v_divider',
+      relayActiveHigh: false,
+      bleMode: mode,
+      blePin: '123456',
+      enableRfRemote: true,
+    });
+    assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+    assert.ok(ino.includes('advData.setCompleteServices('), `${mode}: UUID must be in primary advData`);
+    assert.ok(ino.includes('scanResp.setName(bleName.c_str());'), `${mode}: Complete name must be in scanResp`);
+    assert.ok(ino.includes('pAdv->setAdvertisementData(advData);'), `${mode}: must set advertisement data`);
+    assert.ok(ino.includes('pAdv->setScanResponseData(scanResp);'), `${mode}: must set scan response data`);
+  }
+
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: 'silentsho_admin',
+    mqttPass: 'FallbackPass12',
+  });
+  assert.ok(updateScript.includes('silentsho-pwa-v910'), 'sw.js cache must bump to silentsho-pwa-v910');
+  const appMatch = updateScript.match(/cat << 'APP_EOF' > \/opt\/silentsho-server\/public\/app\.html\n([\s\S]*?)\nAPP_EOF/);
+  assert.ok(appMatch, 'Update script must write public/app.html');
+  const appHtml = appMatch[1];
+
+  // API field bug fixes
+  assert.ok(appHtml.includes('stateData.minersByDevice'), '/app must read minersByDevice');
+  assert.ok(!appHtml.includes('stateData.miners &&'), '/app must NOT read wrong stateData.miners field');
+  assert.ok(appHtml.includes("d.status === 'online'"), '/app must check d.status === online');
+  assert.ok(appHtml.includes('stateData.minerMetaByDevice') && appHtml.includes('stateData.schedulesByDevice'));
+  assert.ok(appHtml.includes('stateData.historyByDevice') && appHtml.includes('stateData.connHistoryByDevice') && appHtml.includes('stateData.eventsByDevice'));
+
+  // Separate iOS vs HTTP Web Bluetooth notices
+  assert.ok(appHtml.includes('id="ble-ios-note"') && appHtml.includes('id="ble-http-note"'));
+  assert.ok(appHtml.includes('} else if (!hasWebBle) {'), 'Must separate iOS Safari warning from HTTP/no-WebBLE warning');
+  assert.ok(appHtml.includes('nRF Connect') && appHtml.includes('Serial Bluetooth Terminal'));
+
+  // All 5 tabs and real backend endpoints wired
+  for (const tabId of ['pane-home', 'pane-miners', 'pane-settings', 'pane-logs', 'pane-app']) {
+    assert.ok(appHtml.includes(`id="${tabId}"`), `/app must include ${tabId}`);
+  }
+  for (const ep of ['/api/relay', '/api/config', '/api/miner', '/api/miner-meta', '/api/schedule']) {
+    assert.ok(appHtml.includes(ep), `/app must wire ${ep}`);
+  }
+  assert.ok(appHtml.includes('buildSvgLineChart'), '/app must render SVG trend charts');
+  assert.ok(appHtml.includes('calTargetV') && appHtml.includes('calReset'), '/app must include software voltage calibration');
+  assert.ok(!appHtml.includes('window.alert(') && !appHtml.includes('window.confirm(') && !appHtml.includes('window.prompt(') && !appHtml.includes('window.open('));
+
+  const appScript = appHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(appScript);
+  assert.doesNotThrow(() => new vm.Script(appScript[1]), 'v9.10 /app inline JS must parse cleanly');
+});

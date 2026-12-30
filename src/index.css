@@ -1,15 +1,30 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Vazirmatn", "Vazir", system-ui, -apple-system, Tahoma, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
 @layer base {
   :root {
-    --font-sans: "Vazirmatn", system-ui, -apple-system, sans-serif;
+    --font-sans: "Vazirmatn", "Vazir", system-ui, -apple-system, Tahoma, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
   }
 
   code,
