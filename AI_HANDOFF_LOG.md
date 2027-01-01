@@ -670,3 +670,100 @@
   - **`/src/components/FirmwarePanel.tsx`، `/src/components/GuidancePanel.tsx`، `/VERSION_HISTORY.md`**: به‌روزرسانی به `v9.10` و افزودن توضیحات شفاف اسکن BLE و تفکیک `advData/scanResp`.
   - **`/src/utils/wiringModel.test.ts`**: به‌روزرسانی تست نوبت ۳۴ و افزودن تست نوبت ۳۵ برای پوشش تفکیک BLE و تمام الزامات اپ ۵ تبی `/app` و بررسی پارس JS با `vm.Script`.
 - **وضعیت راستی‌آزمایی**: در حال اجرای تست‌های واحد، بررسی لکسر C++ (`off` / `nimble` / `bluedroid`)، `compile_applet` و `lint_applet`.
+
+---
+
+## نوبت ۳۶ (نسخه v9.11) — بازگردانی دائمی آپدیت ناوگان (`OTA`)، آپدیت تمام ماژول‌های قدیمی/فعلی/آینده، داشبورد کامل بلوتوث در `/app` و قفل دائمی یوزر/پس `MQTT`
+
+- **درخواست کاربر**:
+  1. آپدیت از راه دور ماژول‌ها از سرور همیشه در دسترس باشد و هیچ‌وقت پنهان/حذف نشود.
+  2. امکان آپدیت از راه دور تمام ماژول‌های قدیمی، فعلی و آینده (حتی ماژول‌هایی که نسخه فریمورشان مشخص نیست).
+  3. داشبورد کامل مدیریت و کنترل با بلوتوث در اپلیکیشن `/app`.
+  4. یوزر و پسورد MQTT سرور هرگز تغییر نکند و از متغیرهای تصادفی/قابل‌تغییر خارج شود.
+- **علت‌ها و اقدامات انجام‌شده**:
+  - **۱) قفل دائمی اعتبارنامه‌های MQTT**:
+    - صادر کردن ثابت `FIXED_MQTT_USER = 'silentsho_admin'` در `src/utils/serverSetupGenerator.ts`.
+    - حذف کامل `generateRandomMqttPassword` و `onRegenerateMqttPass` از `src/App.tsx`، `src/components/FirmwarePanel.tsx` و `src/components/ServerSetupPanel.tsx`.
+    - قفل‌بودن نام کاربری و رمز عبور به‌صورت پیش‌فرض در رابط کاربری (با دکمه قفل/بازگشایی یک‌باره صرفاً برای چسباندن رمز فعلی `creds.json` روی مرورگر تازه).
+    - ایمن‌سازی `generateServerInstallerScript()` و حفظ `generateDashboardUpdateScript()` تا در صورت وجود `/opt/silentsho-server/creds.json` هرگز آن را بازنویسی نکنند (و در نصب تازه در صورت خالی‌بودن رمز با خطای شفاف متوقف شوند).
+  - **۲) پنل دائمی و همه‌جانبه Remote OTA (قدیمی، فعلی و آینده)**:
+    - افزودن کتابخانه دائمی `otaBinLibrary` (ذخیره‌شده در `state.json` و `ota_bins/`) به همراه ماندگاری `otaStatusByDevice`.
+    - افزودن مسیرهای سرور `GET /api/ota/library`، `DELETE /api/ota/library/:id`، `POST /api/ota/push` و `POST /api/ota/resend` و ارتقای `POST /api/ota/upload` برای ارسال تکی/گروهی/`ALL` همراه با گزینه‌های `autoResend` (ارسال مجدد خودکار هنگام آنلاین‌شدن با بازه حداقل ۳۰ ثانیه)، `skipFreeCheck` (عبور از چک `otaFreeKB` برای بردهای قدیمی)، `legacyPlain` (بسته ساده `{url}` برای فریمورهای خیلی قدیمی) و `baseUrl` اختیاری.
+    - افزودن `maybeAutoResendOta(devId)` روی `status`، `telemetry`، `miners` و اتصال تونل TCP `1884`.
+    - افزودن کارت همیشه‌آشکار **`fleet-ota-bar`** بالای صفحه ادمین + **نوار سریع OTA** روی تمامی تب‌های هر کارت باکس (`ota-inline-file-*`) تا OTA دیگر هرگز داخل زیرتب پنهان نباشد.
+    - ثبت قرارداد تغییرناپذیر `silentsho/<devId>/cmd/ota` و `/api/device-ota/:tokenFile` در `VERSION_HISTORY.md`.
+  - **۳) گسترش دستورهای BLE فریمور (`v9.11`) و داشبورد کامل بلوتوث در `/app`**:
+    - افزودن دستورهای خواندنی `DASH` (تله‌متری و تنظیمات کامل JSON)، `MINERS` (لیست ماینرها JSON)، `WIFISCAN` و دستورهای با PIN شامل `PHASE`، `PROT`، `CAL`، `CALRESET` در `src/utils/firmwareGenerator.ts` (در کنار دستورهای قبلی).
+    - ارتقای تب `اپ/بلوتوث` در `buildCustomerAppHtml()` به داشبورد کامل بلوتوث با بازسازی خط‌به‌خط بسته‌های تکه‌تکه‌شده (`bleRxLineBuf`)، کاشی‌های زنده وضعیت/دما/ولتاژ/قفل/وای‌فای/MQTT، کنترل مستقیم رله/تست ۶۰ث/قفل/اسکن/ریبوت، تغییر فاز، ویرایش حفاظت دما و ولتاژ، کالیبراسیون نرم‌افزاری، نمایش لیست ماینرها، تنظیم وای‌فای و تغییر پین.
+- **مستندسازی و تست**:
+  - به‌روزرسانی `src/components/GuidancePanel.tsx`، `src/components/FirmwarePanel.tsx`، `src/components/ServerSetupPanel.tsx` و `VERSION_HISTORY.md` به `v9.11`.
+  - افزودن تست **Turn 36** در `src/utils/wiringModel.test.ts`.
+- **وضعیت راستی‌آزمایی**: تایید‌شده — تست‌های واحد `26/26 PASS` (شامل بررسی `vm.Script` برای `server.js`، داشبورد و `/app`)، بررسی لکسر C++ در هر سه حالت `off` / `nimble` / `bluedroid` بدون خطا (`br:0, pa:0, sq:0`)، و اجرای موفق `compile_applet` و `lint_applet` (`tsc --noEmit`). (بررسی بصری مرورگر روی رابط تولیدشده VPS/ESP32 انجام نشده است.)
+
+---
+
+## نوبت ۳۷ (نسخه v9.12) — ریشه‌یابی و رفع کامل خطای `HTTP 308 Permanent Redirect` در OTA (سازگار با تمام ماژول‌های دست مشتری بدون کابل USB)
+
+- **گزارش کاربر و بررسی اسکرین‌شات `image_917656a2.png`**:
+  - ماژول `silentSho-6bc3e8` (`v9.10`، آنلاین، `Free: 1920 KB`) پس از ارسال فایل `sketch_nov16a.ino.bin` (`1498 KB`) خطای **`کد خطای سرور: 308 — 0% — OTA · تلاش #1`** برگرداند.
+  - نگرانی اصلی کاربر: ماژول‌های دیگری از قبل دست مشتری‌ها هستند (`v9.5`، `v9.7`، `v9.9`، `v9.10` و نسخه‌های قدیمی‌تر) و امکان آپدیت با کابل USB وجود ندارد.
+- **علت اصلی (`HTTP 308 Permanent Redirect`)**:
+  - سرور Express ما هیچ ریدایرکت `308` صادر نمی‌کند. این کد از یک **پروکسی/Nginx/Caddy یا فایروال شبکه** بین باکس و سرور برگردانده می‌شود که درخواست `http://<host>/api/device-ota/...bin` را (معمولاً به `https://...`) ریدایرکت `308` می‌کند.
+  - فریمورهای قدیمی (`v9.5`..`v9.10`) فقط از `WiFiClient` ساده (بدون TLS) استفاده می‌کنند و توان دنبال‌کردن ریدایرکت `308 → HTTPS` را ندارند.
+- **اقدامات انجام‌شده در `v9.12` (رفع سمت سرور برای همه ماژول‌های فعلی بدون کابل USB + مقاوم‌سازی فریمور جدید)**:
+  - **سمت سرور (`src/utils/serverSetupGenerator.ts`)**:
+    1. جایگزینی `res.sendFile()` با استریم مستقیم باینری (`serveOtaBinary`: `Content-Length` دقیق، `Cache-Control: no-store, no-transform`، `Accept-Ranges: none`، `X-Content-Type-Options: nosniff`، `Connection: close`) روی **هر دو مسیر** `/api/device-ota/:tokenFile` (ثابت) و مسیر آینه‌ای بدون پسوند **`/fw/:token`** (برای عبور از فیلتر/ریدایرکت `/api/` یا `.bin`).
+    2. افزودن `DEFAULT_PUBLIC_IP` (برگرفته از `cfg.serverIp`) و `probeOtaUrl()` / `resolveBestOtaUrl()`: قبل از ارسال `cmd/ota` به ESP32، سرور تمام مسیرها (`req.headers.host`، `DEFAULT_PUBLIC_IP:PORT`، `/api/device-ota/...bin` و `/fw/...`) را بدون دنبال‌کردن ریدایرکت تست می‌کند و اولین مسیر `200 OK` با بایت جادویی `0xE9` را خودکار برای تمام باکس‌های قدیمی مشتری انتخاب می‌کند.
+    3. افزودن مسیرهای `GET/POST /api/ota/diagnose` و `POST /api/ota/config` (ذخیره دائمی `otaConfig` در `state.json`).
+    4. افزودن دکمه **«تست لینک دانلود (عیب‌یابی 308)»**، نمایش دقیق URL/نتیجه پروب/هدر `Location`، چک‌باکس مسیر `/fw/`، دکمه **«ارسال مجدد با /fw/»** و توضیح قرمز رنگ خودکار هنگام مشاهده خطای `308` در داشبورد.
+    5. به‌روزرسانی `mkdir -p` در اسکریپت آپدیت سرور برای ایجاد `/opt/silentsho-server/ota_bins` و تغییر نسخه کش `sw.js` به `silentsho-pwa-v912` با استثنا کردن `/fw/` (بدون دست‌زدن به `creds.json`).
+  - **سمت فریمور (`src/utils/firmwareGenerator.ts` — `v9.12`)**:
+    - افزودن `#include <WiFiClientSecure.h>` با `setInsecure()` (راستی‌آزمایی با هدر `0xE9` و `expectedMd5`) + حلقه دستی دنبال‌کردن ریدایرکت‌های `301/302/303/307/308` (تا ۴ گام، `resolveOtaRedirectUrl`) + گزارش دقیق هدر `Location` در خطای OTA + بررسی فوری بایت اول `0xE9` قبل از نوشتن روی فلش.
+  - **مستندسازی و تست**: به‌روزرسانی `VERSION_HISTORY.md`، `GuidancePanel.tsx`، `FirmwarePanel.tsx`، `ServerSetupPanel.tsx` و افزودن تست واحد **Turn 37** در `src/utils/wiringModel.test.ts`.
+- **وضعیت راستی‌آزمایی**: تایید‌شده — تست‌های واحد `27/27 PASS` (شامل تست نوبت ۳۷ و بررسی `vm.Script` برای `server.js`، داشبورد و `/app`)، بررسی لکسر C++ در هر سه حالت `off` / `nimble` / `bluedroid` بدون خطا (`br:0, pa:0, sq:0`)، و اجرای موفق `compile_applet` و `lint_applet` (`tsc --noEmit`). (بررسی بصری مرورگر روی رابط تولیدشده VPS/ESP32 انجام نشده است.)
+
+---
+
+## نوبت ۳۸ — عیب‌یابی قطعی/وصلی مداوم ماژول `v9.7` دست مشتری و آموزش ریست سخت‌افزاری ESP32
+
+- **سوال کاربر**:
+  1. یک ماژول `v9.7` که تازه دست مشتری رسیده مدام روی سرور قطع و وصل می‌شود، با اینکه مشتری می‌گوید اینترنت در استفاده شخصی مشکلی ندارد.
+  2. روش ریست سخت‌افزاری ESP32 چیست؟
+- **بررسی واقعی در کد (`src/utils/firmwareGenerator.ts` و `src/utils/serverSetupGenerator.ts`)**:
+  - تایم‌اوت آفلاین سرور: `OFFLINE_TIMEOUT_MS = 18000` (۱۸ ثانیه) و KeepAlive سمت ESP32 برابر `mqtt.setKeepAlive(15)` و `mqtt.setSocketTimeout(3)` است.
+  - پین‌های ریست واقعی فریمور: `BTN_BOOT_PIN = 0` (`BOOT`) و `BTN_PORTAL_PIN = 14` (اختیاری)؛ نگه‌داشتن **۳ ثانیه** = پاک کردن لیست وای‌فای‌ها (`wifiProfiles.clear()`)، نگه‌داشتن **۷ ثانیه** = پاک کردن وای‌فای‌ها + ریست نام و رمز هات‌اسپات به پیش‌فرض بدون رمز. ری‌استارت ساده با دکمه `EN`/`RST` (یا قطع و وصل برق ۵ ولت).
+- **نتیجه**: هیچ تغییری در کد لازم نبود؛ پاسخ دقیق تشخیصی بر اساس `uptimeSec`/`Reset Reason`، `RSSI`، `mqttDrops`/`mqttRc`، اختلال پورت `1883` در ISP/فایروال مودم مشتری، تداخل `2.4GHz/5GHz` و نویز/افت تغذیه ۵ ولت به همراه مراحل ریست سخت‌افزاری ارائه شد.
+
+
+---
+
+## نوبت ۳۹ — `v9.13`: عیب‌یابی ریشه‌ای و بازنویسی اسکنر ماینرها (پشتیبانی کامل مانیتورینگ همه ماینرها از سرور)
+
+- **گزارش کاربر**:
+  - کاربر اعلام کرد مشکل قبلی حل شده ولی همچنان نمی‌تواند ماینرها را روی سرور ببیند/مانیتور کند و احتمال می‌دهد ماژول اصلاً IPهای ماینرها را اسکن نمی‌زند یا ایراد دیگری دارد.
+- **ایرادهای واقعی کشف‌شده در کد (`v9.12`)**:
+  1. **قطع‌شدن اسکن در نوسان MQTT و پاک‌شدن لیست**: خط `if (!manualScan && !mqttIsUpForCore0) break;` در `minerScannerTask` با کوچک‌ترین قطع لحظه‌ای MQTT کل اسکن را متوقف می‌کرد، ولی همچنان بخش ذخیره‌سازی (`discoveredMiners = freshList`) اجرا می‌شد، لیست خالی `[]` به سرور ارسال می‌شد و `lastFullScanMs = now` اسکن بعدی را تا **۱۸۰ ثانیه** قفل می‌کرد.
+  2. **اسکن تک‌به‌تک کند (~۸۰ تا ۱۲۰ ثانیه) با تایم‌اوت کوتاه `120ms`**: پروب ترتیبی پورت‌های `4028 (120ms)`، `80 (90ms)` و `443 (85ms)` باعث جا ماندن ماینرهای شلوغ (به‌ویژه Whatsminer M30/M50/M61 روی وای‌فای/اکسس‌پوینت) می‌شد؛ همچنین داخل `inspectMiner()` دوباره همان پورت‌ها از صفر پروب می‌شدند.
+  3. **محدودبودن فقط به سابنت `/24` خود ESP32**: `WiFi.subnetMask()` (`/23`، `/22`) نادیده گرفته می‌شد و هیچ فیلدی برای **IP دستی ماینرها یا سابنت‌های اضافی** (مثلاً ESP32 روی `192.168.1.x` و ماینرها روی `192.168.0.x`) وجود نداشت.
+  4. **انتظار اولین اسکن برای MQTT**: اسکن خودکار اول تا برقراری `mqttVerifiedOnce && mqttIsUpForCore0` اصلاً شروع نمی‌شد.
+  5. **ارسال بی‌صدای لیست غنی به سرور**: `postRichMinersToServer()` بدون دنبال‌کردن ریدایرکت (`301/302/303/307/308`) و بدون بررسی/لاگ کد خطای HTTP اجرا می‌شد.
+  6. **حذف ماینرهای HTTPS/API-Restricted**: اگر پورت `443` باز بود ولی `4028` در `120ms` جواب نمی‌داد، ماینر کلاً حذف می‌شد.
+  7. **پاک‌شدن لیست سمت سرور**: هم MQTT `kind === 'miners'` و هم `POST /api/device-miners` لیست سالم قبلی را با `[]` ناشی از اسکن ناقص جایگزین می‌کردند.
+- **اصلاحات اعمال‌شده در `v9.13`**:
+  - **فریمور ESP32 (`src/utils/firmwareGenerator.ts`)**:
+    - افزودن هدرهای `<sys/socket.h>`, `<sys/select.h>`, `<arpa/inet.h>`, `<fcntl.h>`, `<errno.h>`, `<unistd.h>` و تابع اسکن موازی غیرمسدودکننده `probePortsBatch()` (۸ سوکت هم‌زمان، تایم‌اوت `340ms` برای `4028` و `240ms` برای `80/443`).
+    - افزودن `buildScanTargetList()` با اولویت: لیست دستی `cfgMinerTargets` (کلید NVS: `minTargets`، پشتیبانی از IP تکی، `x.x.x.x/24`، `x.x.x.x` و بازه `a.b.c.start-end`) → ماینرهای شناخته‌شده → سابنت واقعی بر اساس `WiFi.subnetMask()` (سقف امن ۱۰۲۴ هاست).
+    - بازنویسی `minerScannerTask` (استک `10240`): شروع اولین اسکن به‌محض اتصال وای‌فای، عدم توقف در نوسان MQTT، حفظ کامل لیست و `lastFullScanMs` هنگام abort ناشی از وای‌فای/OTA، رفرش سریع ماینرهای شناخته‌شده هر ۳۵ ثانیه و اسکن کامل هر ۱۲۰ ثانیه، ثبت نمونه IPهای باز بدون پاسخ کامل (`lastScanOpenIps`).
+    - به‌روزرسانی `inspectMiner(ip, out, richJsonOut, known4028, known80, known443)` برای استفاده مجدد از نتیجه پروب و نمایش ماینرهای `4028/443` محدودشده با برچسب تشخیصی به‌جای حذف کامل.
+    - بازنویسی `postRichMinersToServer()` با پشتیبانی از ریدایرکت (`resolveOtaRedirectUrl`)، `WiFiClientSecure` و ثبت `lastPostMinersCode` و لاگ خطای غیر-`2xx`.
+    - ارسال فیلدهای زنده `scanRunning`, `scanPct`, `scanTargets`, `scanOpenIps`, `scanPostCode`, `scanErr`, `gw`, `mask`, `minTargets` در تله‌متری، MQTT `miners` و `/tech` (همراه با کادر تنظیم `minerTargets`).
+    - ارتقای `FW_VERSION_STR` و برچسب‌های `/tech` به `9.13`.
+  - **سرور و داشبورد (`src/utils/serverSetupGenerator.ts`)**:
+    - محافظت از `minersByDevice[devId]` در برابر جایگزینی با آرایه خالی `[]` مگر با `scanComplete === true` (در هر دو مسیر MQTT و `POST /api/device-miners`).
+    - ذخیره `config.minerTargets` در `dev.prot.minTargets` و ارسال آن به ESP32؛ نمایش وضعیت زنده اسکن (`running`/`pct`)، `openIps`، `postCode`، `IP/GW/Mask`، هشدار فریمور قدیمی `< v9.13` و راهنمای AP Isolation در تب ماینرها.
+    - افزودن کادر **«IP دستی ماینرها / سابنت اضافی»** و دکمه **«ذخیره و اسکن فوری»** (`saveminertargets`) در تب ماینرها.
+    - ارتقای `sw.js` به `silentsho-pwa-v913` و نسخه سرور/پکیج به `9.13` / `9.13.0` (بدون دست‌زدن به `creds.json` ثابت).
+  - **مستندات و تست‌ها**:
+    - به‌روزرسانی `VERSION_HISTORY.md`، `src/components/GuidancePanel.tsx`، `src/components/FirmwarePanel.tsx`، `src/components/ServerSetupPanel.tsx`.
+    - به‌روزرسانی assertionهای نسخه/امضای قدیمی در `src/utils/wiringModel.test.ts` و افزودن تست واحد **Turn 39**.
+- **وضعیت راستی‌آزمایی**: تایید‌شده — تست‌های واحد `28/28 PASS` (`wiringModel.test.ts` + `pcbLayout.test.ts`)، بررسی لکسر C++ در هر سه حالت `off` / `nimble` / `bluedroid` بدون خطا (`br: 0, pa: 0, sq: 0, anomalies: []`)، `compile_applet` موفق (`Build succeeded`) و `lint_applet` موفق (`tsc --noEmit`). (تست بصری مرورگر روی رابط تولیدشده VPS/ESP32 و تست واقعی روی شبکه ماینرهای مشتری انجام نشده است.)

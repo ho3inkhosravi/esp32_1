@@ -473,10 +473,72 @@ export const GuidancePanel: React.FC<GuidancePanelProps> = ({ serverIp }) => {
           <div className="bg-white border-2 border-emerald-600 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-emerald-100 pb-3">
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                پاسخ نسخه <span className="inline-block font-mono text-base" dir="ltr">v9.13</span> — رفع ریشه‌ای مشکل اسکن و نمایش ماینرها روی سرور (اسکنر سریع موازی + IP دستی / سابنت اضافی)
+              </h2>
+              <span className="text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+                نسخه فعلی v9.13
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm leading-7">
+              <div className="bg-rose-50 border border-rose-300 rounded-xl p-4 space-y-2">
+                <div className="font-extrabold text-rose-950">۱) ۵ باگ واقعی که باعث می‌شد ماینرها دیده نشوند</div>
+                <ul className="list-disc pr-4 text-slate-800 space-y-1">
+                  <li><strong>قطع‌شدن اسکن در نوسان MQTT و پاک‌شدن لیست:</strong> در نسخه‌های قبلی با یک قطع لحظه‌ای MQTT اسکن نصفه‌کاره متوقف می‌شد، ولی همچنان لیست خالی روی سرور ثبت و تا <strong>۳ دقیقه</strong> اسکن بعدی قفل می‌شد.</li>
+                  <li><strong>اسکن تک‌به‌تک کند (~۸۰ تا ۱۲۰ ثانیه) با تایم‌اوت کوتاه <code className="font-mono bg-white px-1 rounded" dir="ltr">120ms</code>:</strong> ماینرهای شلوغ (به‌ویژه Whatsminer M30/M50/M61 روی وای‌فای/اکسس‌پوینت) دیرتر پاسخ می‌دهند و از قلم می‌افتادند؛ همچنین داخل <code className="font-mono bg-white px-1 rounded" dir="ltr">inspectMiner</code> پورت‌ها دوباره از صفر تست می‌شدند.</li>
+                  <li><strong>محدودبودن به فقط سابنت <code className="font-mono bg-white px-1 rounded" dir="ltr">/24</code> خود ESP32:</strong> سابنت‌ماسک شبکه (<code className="font-mono bg-white px-1 rounded" dir="ltr">/23</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">/22</code>) و IP یا سابنت‌های دیگر (مثلاً مودم <code className="font-mono bg-white px-1 rounded" dir="ltr">192.168.1.x</code> و ماینرها <code className="font-mono bg-white px-1 rounded" dir="ltr">192.168.0.x</code>) اسکن نمی‌شدند.</li>
+                  <li><strong>ارسال بی‌صدای لیست غنی به سرور:</strong> تابع <code className="font-mono bg-white px-1 rounded" dir="ltr">postRichMinersToServer</code> کد خطای HTTP/ریدایرکت <code className="font-mono bg-white px-1 rounded" dir="ltr">308</code> را بررسی یا لاگ نمی‌کرد.</li>
+                </ul>
+              </div>
+
+              <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-4 space-y-2">
+                <div className="font-extrabold text-emerald-950">۲) چه اصلاحی در v9.13 انجام شد؟</div>
+                <ul className="list-disc pr-4 text-slate-800 space-y-1">
+                  <li><strong>اسکنر موازی غیرمسدودکننده (<code className="font-mono bg-white px-1 rounded" dir="ltr">probePortsBatch</code>):</strong> بررسی هم‌زمان ۸ سوکت با تایم‌اوت واقعی‌تر (<code className="font-mono bg-white px-1 rounded" dir="ltr">340ms</code> برای <code className="font-mono bg-white px-1 rounded" dir="ltr">4028</code>) و حفظ کامل لیست قبلی هنگام قطعی لحظه‌ای وای‌فای/OTA.</li>
+                  <li><strong>کادر «IP دستی ماینرها / سابنت اضافی» مستقیم در تب ماینرها:</strong> می‌توانید مثلاً <code className="font-mono bg-white px-1 rounded" dir="ltr">192.168.0.x,192.168.1.105</code> یا <code className="font-mono bg-white px-1 rounded" dir="ltr">192.168.1.100-150</code> را از سرور ذخیره و فوراً اسکن کنید.</li>
+                  <li><strong>گزارش کامل پیشرفت و عیب‌یابی زنده:</strong> درصد اسکن، سابنت اسکن‌شده، تعداد میزبان‌های باز، IPهای باز بدون پاسخ کامل API، <code className="font-mono bg-white px-1 rounded" dir="ltr">Gateway/Mask</code>، و کد HTTP ارسال به سرور نمایش داده می‌شود.</li>
+                  <li><strong>محافظت سمت سرور در برابر پاک‌شدن لیست:</strong> سرور دیگر هیچ‌گاه لیست موجود ماینرها را با آرایه خالی ناشی از اسکن ناقص پاک نمی‌کند (فقط پس از <code className="font-mono bg-white px-1 rounded" dir="ltr">scanComplete: true</code>).</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border-2 border-sky-600 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-sky-100 pb-3">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                پاسخ نسخه <span className="inline-block font-mono text-base" dir="ltr">v9.12</span> — رفع خطای <span className="inline-block font-mono text-base" dir="ltr">HTTP 308</span> در آپدیت از راه دور (<span className="inline-block font-mono text-base" dir="ltr">OTA</span> ماژول‌های دست مشتری بدون کابل USB)
+              </h2>
+              <span className="text-xs font-bold bg-sky-100 text-sky-900 border border-sky-300 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+                نسخه v9.12
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs sm:text-sm leading-7">
+              <div className="bg-rose-50 border border-rose-300 rounded-xl p-4 space-y-2">
+                <div className="font-extrabold text-rose-950">۱) چرا روی ماژول v9.10 خطای «کد خطای سرور: 308» داد؟</div>
+                <ul className="list-disc pr-4 text-slate-800 space-y-1">
+                  <li>کد <code className="font-mono bg-white px-1 rounded" dir="ltr">308 Permanent Redirect</code> از طرف فایل فریمور نیست؛ یک <strong>پروکسی/Nginx/Caddy یا فایروال شبکه</strong> بین باکس و سرور درخواست <code className="font-mono bg-white px-1 rounded" dir="ltr">http://</code> دانلود <code className="font-mono bg-white px-1 rounded" dir="ltr">.bin</code> را به آدرس دیگر (معمولاً <code className="font-mono bg-white px-1 rounded" dir="ltr">https://</code>) ریدایرکت کرده است.</li>
+                  <li>فریمورهای قبلی (<code className="font-mono bg-white px-1 rounded" dir="ltr">v9.5..v9.10</code>) فقط با <code className="font-mono bg-white px-1 rounded" dir="ltr">HTTP</code> ساده دانلود می‌کنند و توان دنبال‌کردن ریدایرکت <code className="font-mono bg-white px-1 rounded" dir="ltr">308 → HTTPS</code> را نداشتند.</li>
+                </ul>
+              </div>
+
+              <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-4 space-y-2">
+                <div className="font-extrabold text-emerald-950">۲) چطور تمام ماژول‌های دست مشتری بدون کابل USB آپدیت می‌شوند؟</div>
+                <ul className="list-disc pr-4 text-slate-800 space-y-1">
+                  <li>در <strong>سرور v9.12</strong> (بدون دست‌زدن به <code className="font-mono bg-white px-1 rounded" dir="ltr">creds.json</code>)، سرور قبل از ارسال دستور دانلود، لینک را تست می‌کند (<code className="font-mono bg-white px-1 rounded" dir="ltr">probeOtaUrl</code>) و در صورت مشاهده <code className="font-mono bg-white px-1 rounded" dir="ltr">308</code> به‌طور خودکار از <strong>IP مستقیم سرور</strong> و مسیر آینه‌ای بدون پسوند <code className="font-mono bg-white px-1 rounded" dir="ltr">/fw/...</code> (با استریم مستقیم باینری و <code className="font-mono bg-white px-1 rounded" dir="ltr">Connection: close</code>) استفاده می‌کند.</li>
+                  <li>از دکمه <strong>«تست لینک دانلود (عیب‌یابی 308)»</strong> در کارت بالای صفحه بزنید تا دقیقاً ببینید کدام مسیر <code className="font-mono bg-white px-1 rounded" dir="ltr">200 OK</code> و کدام مسیر <code className="font-mono bg-white px-1 rounded" dir="ltr">308 → Location</code> می‌دهد؛ سپس روی <strong>«ارسال مجدد»</strong> یا <strong>«ارسال مجدد با /fw/»</strong> بزنید. فریمور جدید <strong>v9.12</strong> هم خودش ریدایرکت <code className="font-mono bg-white px-1 rounded" dir="ltr">308/HTTPS</code> را دنبال می‌کند.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border-2 border-emerald-600 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-emerald-100 pb-3">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
                 پاسخ نسخه <span className="inline-block font-mono text-base" dir="ltr">v9.10</span> — چرا بلوتوث پیدا نمی‌شد + رفع غیرفعال بودن دکمه + پنل کامل ۵ تبی اپ <span className="inline-block font-mono text-base" dir="ltr">/app</span>
               </h2>
               <span className="text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
-                نسخه فعلی v9.10
+                نسخه v9.10
               </span>
             </div>
 

@@ -6,6 +6,8 @@ export interface ServerSetupConfig {
   mqttPass: string;
 }
 
+export const FIXED_MQTT_USER = 'silentsho_admin';
+
 export function generateRandomMqttPassword(length = 14): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
   let result = '';
@@ -16,16 +18,20 @@ export function generateRandomMqttPassword(length = 14): string {
   return result;
 }
 
-function buildServerJsCode(webPort: number, mqttPort: number): string {
+function buildServerJsCode(webPort: number, mqttPort: number, serverIp = '185.43.33.11'): string {
+  const safePublicIp = String(serverIp || '185.43.33.11').trim().replace(/[^a-zA-Z0-9.:-]/g, '');
   return `const express = require('express');
 const mqtt = require('mqtt');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const http = require('http');
+const https = require('https');
 const zlib = require('zlib');
 
 const PORT = ${webPort};
+const DEFAULT_PUBLIC_IP = '${safePublicIp}';
 const MQTT_URL = 'mqtt://127.0.0.1:${mqttPort}';
 const TUNNEL_PORT = Number(process.env.TUNNEL_PORT || 1884);
 const CREDS_FILE = path.join(__dirname, 'creds.json');
@@ -73,6 +79,8 @@ const fwHistoryByDevice = {};
 const lastScanInfoByDevice = {};
 const poolStabilityByDevice = {};
 let fwArchive = [];
+let otaBinLibrary = [];
+let otaConfig = { publicBaseUrl: '', usePlainFwPath: false };
 const boxConfigLockUntil = {};
 const users = {};
 let geoConfig = { googleApiKey: '', unwiredToken: '' };
@@ -279,6 +287,7 @@ const tunnelServer = net.createServer((sock) => {
         pushEvent(devId, 'ok', '🔌 باکس جدید از طریق تونل TCP 1884 به‌طور خودکار شناسایی و ثبت شد');
       }
       ensureBoxUserAccount(devId);
+      if (typeof maybeAutoResendOta === 'function') maybeAutoResendOta(devId);
       scheduleSaveState();
       console.log('[tunnel] CTL connected:', devId);
 
@@ -509,7 +518,15 @@ try {
     Object.assign(fwHistoryByDevice, saved.fwHistoryByDevice || {});
     Object.assign(lastScanInfoByDevice, saved.lastScanInfoByDevice || {});
     Object.assign(poolStabilityByDevice, saved.poolStabilityByDevice || {});
+    Object.assign(otaStatusByDevice, saved.otaStatusByDevice || {});
     if (Array.isArray(saved.fwArchive)) fwArchive = saved.fwArchive.slice(0, 60);
+    if (Array.isArray(saved.otaBinLibrary)) otaBinLibrary = saved.otaBinLibrary.slice(0, 40);
+    if (saved.otaConfig && typeof saved.otaConfig === 'object') {
+      otaConfig = {
+        publicBaseUrl: String(saved.otaConfig.publicBaseUrl || '').trim(),
+        usePlainFwPath: Boolean(saved.otaConfig.usePlainFwPath)
+      };
+    }
     Object.assign(users, saved.users || {});
     if (saved.geoConfig && typeof saved.geoConfig === 'object') {
       geoConfig = {
@@ -568,7 +585,10 @@ function scheduleSaveState() {
           fwHistoryByDevice,
           lastScanInfoByDevice,
           poolStabilityByDevice,
+          otaStatusByDevice,
           fwArchive,
+          otaBinLibrary,
+          otaConfig,
           users,
           geoConfig
         })
@@ -1045,6 +1065,7 @@ client.on('message', (topic, message) => {
   if (kind === 'status') {
     if (str === 'online') {
       markDeviceOnline(devId, 'اعلام اتصال آنلاین از ESP32 (MQTT)');
+      if (typeof maybeAutoResendOta === 'function') maybeAutoResendOta(devId);
     } else if (str === 'offline') {
       markDeviceOffline(devId, Date.now(), 'قطع ناگهانی ارتباط (LWT Broker)');
     }
@@ -1060,6 +1081,7 @@ client.on('message', (topic, message) => {
       const keptProt = lockActive && prevDev.prot ? Object.assign({}, prevDev.prot) : null;
 
       markDeviceOnline(devId, 'دریافت تله‌متری زنده از ESP32');
+      if (typeof maybeAutoResendOta === 'function') maybeAutoResendOta(devId);
       Object.assign(devices[devId], payload, { status: 'online', lastSeen: Date.now() });
       if (lockActive) {
         if (keptPhase !== undefined) devices[devId].phaseCount = keptPhase;
@@ -1141,15 +1163,28 @@ client.on('message', (topic, message) => {
           if (fwHistoryByDevice[devId].length > 20) fwHistoryByDevice[devId].length = 20;
         }
       }
-      if (payload.scanSub || payload.scanHits !== undefined || payload.scanMs !== undefined) {
-        lastScanInfoByDevice[devId] = {
-          subnet: String(payload.scanSub || ''),
-          hits: Number(payload.scanHits || 0),
-          ms: Number(payload.scanMs || 0),
-          minersCount: Number(payload.minersCount || 0),
+      if (payload.scanSub || payload.scanHits !== undefined || payload.scanMs !== undefined || payload.scanRunning !== undefined || payload.scanOpenIps !== undefined || payload.scanErr !== undefined) {
+        const prevScan = lastScanInfoByDevice[devId] || {};
+        lastScanInfoByDevice[devId] = Object.assign({}, prevScan, {
+          subnet: payload.scanSub ? String(payload.scanSub) : (prevScan.subnet || ''),
+          hits: payload.scanHits !== undefined ? Number(payload.scanHits || 0) : Number(prevScan.hits || 0),
+          ms: payload.scanMs !== undefined ? Number(payload.scanMs || 0) : Number(prevScan.ms || 0),
+          minersCount: payload.minersCount !== undefined ? Number(payload.minersCount || 0) : Number(prevScan.minersCount || 0),
+          running: payload.scanRunning !== undefined ? Boolean(payload.scanRunning) : Boolean(prevScan.running && (Date.now() - Number(prevScan.requestedAt || 0) < 45000)),
+          pct: payload.scanPct !== undefined ? Number(payload.scanPct || 0) : Number(prevScan.pct || 0),
+          targets: payload.scanTargets !== undefined ? Number(payload.scanTargets || 0) : Number(prevScan.targets || 0),
+          openIps: payload.scanOpenIps !== undefined ? String(payload.scanOpenIps || '') : String(prevScan.openIps || ''),
+          postCode: payload.scanPostCode !== undefined ? Number(payload.scanPostCode || 0) : Number(prevScan.postCode || 0),
+          err: payload.scanErr !== undefined ? String(payload.scanErr || '') : String(prevScan.err || ''),
           ts: Date.now()
-        };
+        });
       }
+      if (typeof payload.minTargets === 'string') {
+        if (!cur.prot) cur.prot = {};
+        cur.prot.minTargets = payload.minTargets;
+      }
+      if (payload.gw) cur.gw = String(payload.gw);
+      if (payload.mask) cur.mask = String(payload.mask);
 
       // تکمیل خودکار وضعیت OTA پس از ریبوت و آنلاین‌شدن مجدد ESP32
       const otaRec = otaStatusByDevice[devId];
@@ -1175,20 +1210,40 @@ client.on('message', (topic, message) => {
     } catch (e) {}
   } else if (kind === 'miners') {
     devices[devId].lastSeen = Date.now();
+    if (typeof maybeAutoResendOta === 'function') maybeAutoResendOta(devId);
     try {
       const parsed = JSON.parse(str);
-      const list = parsed.miners || [];
+      const list = Array.isArray(parsed.miners) ? parsed.miners : [];
       const prevList = minersByDevice[devId] || [];
+      const scanComplete = parsed.scanComplete === true;
+      const shouldGuardEmpty = list.length === 0 && prevList.length > 0 && !scanComplete;
       const richRecent = (Date.now() - (richMinersUpdatedAt[devId] || 0)) < 45000;
-      if (!richRecent || list.length !== prevList.length) {
+      if (!shouldGuardEmpty && (!richRecent || list.length !== prevList.length)) {
         const merged = list.map(m => {
           const prevM = prevList.find(x => x.ip === m.ip) || {};
           return Object.assign({}, prevM, m);
         });
         minersByDevice[devId] = merged;
       }
+      if (parsed.scanSub || parsed.scanHits !== undefined || parsed.scanMs !== undefined || parsed.openIps !== undefined || parsed.scanErr !== undefined) {
+        const prevScan = lastScanInfoByDevice[devId] || {};
+        lastScanInfoByDevice[devId] = Object.assign({}, prevScan, {
+          subnet: parsed.scanSub ? String(parsed.scanSub) : (prevScan.subnet || ''),
+          hits: parsed.scanHits !== undefined ? Number(parsed.scanHits || 0) : Number(prevScan.hits || 0),
+          ms: parsed.scanMs !== undefined ? Number(parsed.scanMs || 0) : Number(prevScan.ms || 0),
+          targets: parsed.scanTargets !== undefined ? Number(parsed.scanTargets || 0) : Number(prevScan.targets || 0),
+          openIps: parsed.openIps !== undefined ? String(parsed.openIps || '') : String(prevScan.openIps || ''),
+          postCode: parsed.postCode !== undefined ? Number(parsed.postCode || 0) : Number(prevScan.postCode || 0),
+          err: parsed.scanErr !== undefined ? String(parsed.scanErr || '') : String(prevScan.err || ''),
+          minersCount: (minersByDevice[devId] || []).length,
+          running: false,
+          pct: 100,
+          scanComplete,
+          ts: Date.now()
+        });
+      }
       updatePoolStability(devId, minersByDevice[devId] || []);
-      if (prevList.length !== list.length) {
+      if (!shouldGuardEmpty && prevList.length !== list.length) {
         pushEvent(devId, 'info', 'تعداد ماینرهای شناسایی‌شده: ' + list.length + ' دستگاه');
       }
       if (devices[devId]) {
@@ -1407,9 +1462,32 @@ app.post('/api/device-miners', (req, res) => {
   devices[devId].lastSeen = Date.now();
   ensureBoxUserAccount(devId);
   if (Array.isArray(body.miners)) {
-    minersByDevice[devId] = body.miners.slice(0, 64);
-    richMinersUpdatedAt[devId] = Date.now();
-    updatePoolStability(devId, minersByDevice[devId]);
+    const incoming = body.miners.slice(0, 64);
+    const prevList = minersByDevice[devId] || [];
+    const scanComplete = body.scanComplete === true;
+    const guardEmpty = incoming.length === 0 && prevList.length > 0 && !scanComplete;
+    if (!guardEmpty) {
+      minersByDevice[devId] = incoming;
+      richMinersUpdatedAt[devId] = Date.now();
+    }
+    if (body.scanSub || body.scanHits !== undefined || body.scanMs !== undefined || body.openIps !== undefined || body.targets !== undefined) {
+      const prevScan = lastScanInfoByDevice[devId] || {};
+      lastScanInfoByDevice[devId] = Object.assign({}, prevScan, {
+        subnet: body.scanSub ? String(body.scanSub) : (prevScan.subnet || ''),
+        hits: body.scanHits !== undefined ? Number(body.scanHits || 0) : Number(prevScan.hits || 0),
+        ms: body.scanMs !== undefined ? Number(body.scanMs || 0) : Number(prevScan.ms || 0),
+        targets: body.targets !== undefined ? Number(body.targets || 0) : Number(prevScan.targets || 0),
+        openIps: body.openIps !== undefined ? String(body.openIps || '') : String(prevScan.openIps || ''),
+        postCode: 200,
+        err: (incoming.length === 0 && Number(body.scanHits || 0) === 0) ? 'NO_OPEN_HOSTS' : (incoming.length === 0 ? 'OPEN_HOSTS_UNID' : ''),
+        minersCount: (minersByDevice[devId] || []).length,
+        running: false,
+        pct: 100,
+        scanComplete,
+        ts: Date.now()
+      });
+    }
+    updatePoolStability(devId, minersByDevice[devId] || []);
     recordHistoryPoint(devId, devices[devId], false);
     scheduleSaveState();
   }
@@ -1676,6 +1754,8 @@ app.get('/api/state', requireAuth, async (req, res) => {
     eventsByDevice: outEvents,
     connHistoryByDevice: outConnHistory,
     otaStatusByDevice,
+    otaBinLibrary: isAdmin ? otaBinLibrary : undefined,
+    otaConfig: isAdmin ? Object.assign({}, otaConfig, { defaultPublicIp: DEFAULT_PUBLIC_IP, webPort: PORT }) : undefined,
     lastScanInfoByDevice,
     fwHistoryByDevice: isAdmin ? fwHistoryByDevice : undefined,
     fwArchive: isAdmin ? fwArchive : undefined,
@@ -1746,6 +1826,7 @@ app.post('/api/config', requireAuth, (req, res) => {
   if (typeof config.voltRestoreSec === 'number') dev.prot.vRest = config.voltRestoreSec;
   if (typeof config.powerOnDelaySec === 'number') dev.prot.pwrDelay = config.powerOnDelaySec;
   if (typeof config.minerUser === 'string') dev.prot.minUser = config.minerUser;
+  if (typeof config.minerTargets === 'string') dev.prot.minTargets = config.minerTargets.trim().slice(0, 215);
   boxConfigLockUntil[deviceId] = Date.now() + 15000;
 
   const online = isDeviceOnline(deviceId);
@@ -1793,10 +1874,432 @@ app.post('/api/miner-meta', requireAuth, (req, res) => {
   res.json({ ok: true, meta: minerMetaByDevice[deviceId][cleanIp] });
 });
 
-// ================= آپدیت از راه دور فریمور ESP32 از طریق سرور (Server Pull OTA) =================
-app.post('/api/ota/upload', requireAdmin, (req, res) => {
-  const devId = String(req.query.deviceId || req.headers['x-ota-dev-id'] || '').trim();
-  if (!devId) return res.status(400).json({ error: 'شناسه باکس الزامی است' });
+// ================= آپدیت دائمی از راه دور فریمور ESP32 از طریق سرور (Universal Server Pull OTA + 308 Bypass) =================
+const OTA_TOKEN_RE = /^(fw_[a-zA-Z0-9_.-]+_\\d+|lib_\\d+_[a-f0-9]{6,12})(\\.bin)?$/;
+
+function stripBinExt(fname) {
+  return String(fname || '').replace(/\\.bin$/i, '');
+}
+
+function formatOtaPath(fname, usePlainFwPath) {
+  if (usePlainFwPath) {
+    return '/fw/' + stripBinExt(fname);
+  }
+  return '/api/device-ota/' + fname;
+}
+
+function getDirectPublicBase() {
+  if (DEFAULT_PUBLIC_IP && !/^(127\\.|0\\.0\\.0\\.0|localhost)/i.test(DEFAULT_PUBLIC_IP)) {
+    return 'http://' + DEFAULT_PUBLIC_IP + ':' + PORT;
+  }
+  return 'http://127.0.0.1:' + PORT;
+}
+
+function buildOtaDownloadUrl(req, fname, explicitBase, usePlainFwPath) {
+  const pathPart = formatOtaPath(fname, usePlainFwPath);
+  const cleanBase = String(explicitBase || otaConfig.publicBaseUrl || '').trim().replace(/\\/+$/, '');
+  if (/^https?:\\/\\//i.test(cleanBase)) {
+    return cleanBase + pathPart;
+  }
+  const hostHeader = String((req && req.headers && req.headers.host) || ('127.0.0.1:' + PORT));
+  return 'http://' + hostHeader + pathPart;
+}
+
+function probeOtaUrl(targetUrl, timeoutMs) {
+  return new Promise(resolve => {
+    let parsed;
+    try { parsed = new URL(targetUrl); } catch (e) {
+      return resolve({ url: targetUrl, ok: false, status: 0, location: '', contentLength: 0, magicOk: false, error: 'URL نامعتبر است' });
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    let settled = false;
+    const finish = out => {
+      if (settled) return;
+      settled = true;
+      resolve(Object.assign({ url: targetUrl, ok: false, status: 0, location: '', contentLength: 0, magicOk: false, error: '' }, out));
+    };
+    const req = mod.request({
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: 'GET',
+      timeout: timeoutMs || 4500,
+      headers: {
+        'Connection': 'close',
+        'Cache-Control': 'no-cache',
+        'User-Agent': 'SilentSho-OTA-Probe/9.13'
+      }
+    }, resp => {
+      const status = Number(resp.statusCode || 0);
+      const location = String(resp.headers.location || '');
+      const contentLength = Number(resp.headers['content-length'] || 0);
+      let firstByte = null;
+      resp.on('data', chunk => {
+        if (firstByte === null && chunk && chunk.length > 0) {
+          firstByte = chunk[0];
+          try { req.destroy(); } catch (e) {}
+          const magicOk = firstByte === 0xE9;
+          finish({ ok: status === 200 && magicOk, status, location, contentLength, magicOk, error: status === 200 && !magicOk ? ('هدر باینری ESP32 نیست (byte=0x' + firstByte.toString(16) + ')') : '' });
+        }
+      });
+      resp.on('end', () => {
+        const magicOk = firstByte === 0xE9;
+        finish({ ok: status === 200 && magicOk, status, location, contentLength, magicOk, error: status !== 200 ? ('HTTP ' + status + (location ? (' -> ' + location) : '')) : '' });
+      });
+      resp.on('error', err => {
+        finish({ ok: status === 200 && firstByte === 0xE9, status, location, contentLength, magicOk: firstByte === 0xE9, error: String(err && err.message || err) });
+      });
+    });
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (e) {}
+      finish({ error: 'timeout' });
+    });
+    req.on('error', err => {
+      finish({ error: String(err && err.message || err) });
+    });
+    req.end();
+  });
+}
+
+async function resolveBestOtaUrl(req, fname, explicitBase, preferPlainFwPath) {
+  const cleanExplicit = String(explicitBase || '').trim().replace(/\\/+$/, '');
+  const cleanCfg = String(otaConfig.publicBaseUrl || '').trim().replace(/\\/+$/, '');
+  const hostHeader = String((req && req.headers && req.headers.host) || ('127.0.0.1:' + PORT));
+  const reqBase = 'http://' + hostHeader;
+  const directBase = getDirectPublicBase();
+  const candidates = [];
+  const addCand = (url, label) => {
+    if (!url || candidates.some(c => c.url === url)) return;
+    candidates.push({ url, label });
+  };
+
+  const firstPaths = preferPlainFwPath ? [true, false] : [false, true];
+  if (/^https?:\\/\\//i.test(cleanExplicit)) {
+    for (const p of firstPaths) addCand(cleanExplicit + formatOtaPath(fname, p), p ? 'explicit-fw' : 'explicit-api');
+  } else if (/^https?:\\/\\//i.test(cleanCfg)) {
+    for (const p of firstPaths) addCand(cleanCfg + formatOtaPath(fname, p), p ? 'saved-fw' : 'saved-api');
+  }
+  for (const p of firstPaths) addCand(reqBase + formatOtaPath(fname, p), p ? 'req-host-fw' : 'req-host-api');
+  for (const p of firstPaths) addCand(directBase + formatOtaPath(fname, p), p ? 'direct-ip-fw' : 'direct-ip-api');
+
+  const results = [];
+  let chosen = null;
+  for (const c of candidates) {
+    // Only follow plain HTTP automatically on ESP32 v9.5..v9.10
+    const r = await probeOtaUrl(c.url, 3800);
+    results.push(Object.assign({ label: c.label }, r));
+    if (r.ok && /^http:\\/\\//i.test(c.url)) {
+      chosen = r;
+      break;
+    }
+    // If a redirect points to another plain HTTP URL, test that too once
+    if ([301, 302, 303, 307, 308].includes(r.status) && /^http:\\/\\//i.test(r.location)) {
+      const rLoc = await probeOtaUrl(r.location, 3800);
+      results.push(Object.assign({ label: c.label + '-redirect' }, rLoc));
+      if (rLoc.ok) {
+        chosen = rLoc;
+        break;
+      }
+    }
+  }
+
+  const fallbackUrl = chosen ? chosen.url : (candidates[0] ? candidates[0].url : buildOtaDownloadUrl(req, fname, explicitBase, preferPlainFwPath));
+  const primary = results[0] || {};
+  return {
+    url: fallbackUrl,
+    diag: {
+      testedAt: Date.now(),
+      chosenUrl: fallbackUrl,
+      ok: Boolean(chosen && chosen.ok),
+      status: chosen ? chosen.status : (primary.status || 0),
+      location: chosen ? '' : (primary.location || ''),
+      contentLength: chosen ? chosen.contentLength : (primary.contentLength || 0),
+      magicOk: chosen ? chosen.magicOk : Boolean(primary.magicOk),
+      fallbackUsed: Boolean(chosen && primary.url && chosen.url !== primary.url),
+      error: chosen ? '' : (primary.error || ''),
+      candidates: results
+    }
+  };
+}
+
+function publishOtaCommand(devId, rec) {
+  if (!rec || !rec.url) return;
+  const payload = rec.legacyPlain
+    ? { url: rec.url }
+    : {
+        url: rec.url,
+        md5: rec.md5 || '',
+        size: Number(rec.size || 0),
+        otaHold: true,
+        otaHoldSec: 300
+      };
+  client.publish('silentsho/' + devId + '/cmd/ota', JSON.stringify(payload));
+  rec.lastSentAt = Date.now();
+  rec.sendCount = Number(rec.sendCount || 0) + 1;
+}
+
+function maybeAutoResendOta(devId) {
+  const rec = otaStatusByDevice[devId];
+  if (!rec || rec.state !== 'queued' || rec.autoResend === false || !rec.url) return;
+  const lastSent = Number(rec.lastSentAt || 0);
+  if (Date.now() - lastSent < 30000) return;
+  publishOtaCommand(devId, rec);
+  pushEvent(devId, 'info', 'ارسال مجدد خودکار دستور OTA به باکس (' + (rec.fileName || '') + ' · تلاش #' + rec.sendCount + ')');
+  scheduleSaveState();
+}
+
+function upsertOtaBinLibrary(buf, rawFileName, fwHint, notes) {
+  const md5 = crypto.createHash('md5').update(buf).digest('hex');
+  const existing = otaBinLibrary.find(x => x && x.md5 === md5 && x.storedName && fs.existsSync(path.join(OTA_DIR, x.storedName)));
+  if (existing) {
+    if (fwHint) existing.fwHint = String(fwHint).slice(0, 32);
+    if (notes) existing.notes = String(notes).slice(0, 120);
+    return existing;
+  }
+  const storedName = 'lib_' + Date.now() + '_' + md5.slice(0, 8) + '.bin';
+  fs.writeFileSync(path.join(OTA_DIR, storedName), buf);
+  const item = {
+    id: 'lib_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    fileName: rawFileName || storedName,
+    storedName,
+    size: buf.length,
+    md5,
+    fwHint: String(fwHint || '').slice(0, 32),
+    notes: String(notes || '').slice(0, 120),
+    uploadedAt: Date.now()
+  };
+  otaBinLibrary.unshift(item);
+  while (otaBinLibrary.length > 40) {
+    otaBinLibrary.pop();
+  }
+  return item;
+}
+
+function resolveOtaTargets(rawDeviceId, rawDeviceIds, rawTarget) {
+  const targetStr = String(rawTarget || '').trim().toUpperCase();
+  if (targetStr === 'ALL' || String(rawDeviceId || '').trim().toUpperCase() === 'ALL') {
+    return Object.keys(devices).sort();
+  }
+  const out = [];
+  const seen = new Set();
+  const pushId = v => {
+    const clean = normalizeDevId(String(v || '').trim());
+    if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
+  };
+  if (Array.isArray(rawDeviceIds)) {
+    rawDeviceIds.forEach(pushId);
+  } else if (typeof rawDeviceIds === 'string' && rawDeviceIds.trim()) {
+    rawDeviceIds.split(',').forEach(pushId);
+  }
+  if (rawDeviceId && String(rawDeviceId).trim().toUpperCase() !== 'ALL') {
+    pushId(rawDeviceId);
+  }
+  return out;
+}
+
+async function queueOtaForDevices(req, targets, libItem, opts) {
+  const skipFreeCheck = Boolean(opts && opts.skipFreeCheck);
+  const autoResend = opts && opts.autoResend === false ? false : true;
+  const legacyPlain = Boolean(opts && opts.legacyPlain);
+  const explicitBase = opts && opts.baseUrl ? String(opts.baseUrl) : '';
+  const usePlainFwPath = (opts && typeof opts.usePlainFwPath === 'boolean') ? opts.usePlainFwPath : Boolean(otaConfig.usePlainFwPath);
+  const resolved = await resolveBestOtaUrl(req, libItem.storedName, explicitBase, usePlainFwPath);
+  const downloadUrl = resolved.url;
+  const diag = resolved.diag;
+  const results = [];
+  let queuedCount = 0;
+  let skippedCount = 0;
+
+  for (const devId of targets) {
+    const curDev = devices[devId] || {};
+    const otaFreeKB = Number(curDev.otaFreeKB || 0);
+    if (!skipFreeCheck && otaFreeKB > 0 && libItem.size > otaFreeKB * 1024) {
+      skippedCount++;
+      results.push({
+        deviceId: devId,
+        ok: false,
+        error: 'حجم فایل (' + Math.round(libItem.size / 1024) + ' KB) از فضای آزاد OTA باکس (' + otaFreeKB + ' KB) بیشتر است'
+      });
+      continue;
+    }
+    const online = isDeviceOnline(devId);
+    const diagNote = diag.fallbackUsed
+      ? ' [دور زدن ریدایرکت ۳۰۸/خطا با لینک مستقیم ✅]'
+      : (!diag.ok && diag.status ? (' [هشدار لینک: HTTP ' + diag.status + (diag.location ? (' -> ' + diag.location) : '') + ']') : '');
+    const rec = {
+      state: 'queued',
+      stage: 'queued',
+      pct: 0,
+      size: libItem.size,
+      md5: libItem.md5,
+      fileName: libItem.fileName,
+      storedName: libItem.storedName,
+      libraryId: libItem.id,
+      url: downloadUrl,
+      diag,
+      autoResend,
+      legacyPlain,
+      sendCount: 0,
+      lastSentAt: 0,
+      prevFwVer: curDev.fwVer ? String(curDev.fwVer) : '',
+      prevUptimeSec: typeof curDev.uptimeSec === 'number' ? curDev.uptimeSec : null,
+      offlineAtSend: !online,
+      startedAt: Date.now(),
+      msg: online
+        ? ('فایل آماده شد؛ دستور دانلود برای ESP32 ارسال گردید' + (legacyPlain ? ' [حالت سازگاری قدیمی]' : '') + diagNote)
+        : ('⚠️ باکس فعلاً آفلاین است؛ در صف ماند و به‌محض آنلاین شدن خودکار ارسال می‌شود' + diagNote),
+      ts: Date.now()
+    };
+    otaStatusByDevice[devId] = rec;
+    publishOtaCommand(devId, rec);
+    pushEvent(
+      devId,
+      diag.ok ? (online ? 'info' : 'warn') : 'warn',
+      'دستور آپدیت OTA از سرور (' + libItem.fileName + ' · ' + Math.round(libItem.size / 1024) + ' KB · ' + downloadUrl + (diag.ok ? ' [تست 200 OK]' : (' [هشدار تست: ' + (diag.status || diag.error) + ']')) + ') ارسال شد'
+    );
+    queuedCount++;
+    results.push({ deviceId: devId, ok: true, online, url: downloadUrl });
+  }
+  scheduleSaveState();
+  return { results, queuedCount, skippedCount, url: downloadUrl, diag };
+}
+
+function serveOtaBinary(req, res, rawToken) {
+  const cleaned = String(rawToken || '').trim();
+  const m = cleaned.match(OTA_TOKEN_RE);
+  if (!m) {
+    return res.status(400).send('Invalid firmware token');
+  }
+  const fname = m[1] + '.bin';
+  const fullPath = path.resolve(OTA_DIR, fname);
+  if (!fullPath.startsWith(path.resolve(OTA_DIR) + path.sep) || !fs.existsSync(fullPath)) {
+    return res.status(404).send('Firmware file not found');
+  }
+  let stat;
+  try { stat = fs.statSync(fullPath); } catch (e) { return res.status(404).send('Firmware file missing'); }
+  res.status(200);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Length', String(stat.size));
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Accept-Ranges', 'none');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Connection', 'close');
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(fullPath);
+  stream.on('error', () => {
+    try { res.destroy(); } catch (e) {}
+  });
+  stream.pipe(res);
+}
+
+app.get('/api/ota/library', requireAdmin, (req, res) => {
+  res.json({ ok: true, items: otaBinLibrary, otaConfig });
+});
+
+app.post('/api/ota/config', requireAdmin, (req, res) => {
+  const { publicBaseUrl, usePlainFwPath } = req.body || {};
+  if (publicBaseUrl !== undefined) {
+    const clean = String(publicBaseUrl || '').trim().replace(/\\/+$/, '');
+    if (clean && !/^https?:\\/\\//i.test(clean)) {
+      return res.status(400).json({ error: 'Base URL باید با http:// یا https:// شروع شود (مثلاً http://185.43.33.11:3000)' });
+    }
+    otaConfig.publicBaseUrl = clean;
+  }
+  if (usePlainFwPath !== undefined) {
+    otaConfig.usePlainFwPath = Boolean(usePlainFwPath);
+  }
+  scheduleSaveState();
+  res.json({ ok: true, otaConfig: Object.assign({}, otaConfig, { defaultPublicIp: DEFAULT_PUBLIC_IP, webPort: PORT }) });
+});
+
+async function handleOtaDiagnose(req, res) {
+  const libItem = otaBinLibrary[0];
+  const sampleFname = libItem && libItem.storedName ? libItem.storedName : '';
+  if (!sampleFname || !fs.existsSync(path.join(OTA_DIR, sampleFname))) {
+    return res.json({
+      ok: false,
+      error: 'هنوز فایل .ino.bin در کتابخانه سرور ذخیره نشده است تا تست دانلود انجام شود.',
+      defaultPublicIp: DEFAULT_PUBLIC_IP,
+      webPort: PORT,
+      reqHost: String((req.headers && req.headers.host) || ''),
+      forwardedProto: String((req.headers && req.headers['x-forwarded-proto']) || ''),
+      candidates: []
+    });
+  }
+  const reqHost = String((req.headers && req.headers.host) || ('127.0.0.1:' + PORT));
+  const explicitBase = String((req.query && req.query.baseUrl) || (req.body && req.body.baseUrl) || otaConfig.publicBaseUrl || '').trim().replace(/\\/+$/, '');
+  const list = [];
+  const add = (url, label) => { if (url && !list.some(x => x.url === url)) list.push({ url, label }); };
+  add('http://127.0.0.1:' + PORT + '/api/device-ota/' + sampleFname, 'local-node-api');
+  if (explicitBase) {
+    add(explicitBase + '/api/device-ota/' + sampleFname, 'custom-base-api');
+    add(explicitBase + '/fw/' + stripBinExt(sampleFname), 'custom-base-fw');
+  }
+  add('http://' + reqHost + '/api/device-ota/' + sampleFname, 'panel-host-api');
+  add('http://' + reqHost + '/fw/' + stripBinExt(sampleFname), 'panel-host-fw');
+  add(getDirectPublicBase() + '/api/device-ota/' + sampleFname, 'direct-ip-api');
+  add(getDirectPublicBase() + '/fw/' + stripBinExt(sampleFname), 'direct-ip-fw');
+
+  const candidates = [];
+  for (const item of list) {
+    const pr = await probeOtaUrl(item.url, 4000);
+    candidates.push(Object.assign({ label: item.label }, pr));
+  }
+  const best = candidates.find(c => c.ok && c.label !== 'local-node-api' && /^http:\\/\\//i.test(c.url));
+  const localOk = Boolean(candidates.find(c => c.label === 'local-node-api' && c.ok));
+  const redirectFound = candidates.find(c => [301, 302, 303, 307, 308].includes(c.status));
+  let summary = '';
+  if (best) {
+    summary = 'لینک سالم پیدا شد ✅: ' + best.url + (redirectFound ? (' (مسیر ' + redirectFound.label + ' ریدایرکت ' + redirectFound.status + ' می‌دهد!)') : '');
+  } else if (localOk && redirectFound) {
+    summary = 'خود سرور Node.js سالم است (200 OK)، اما مسیر ' + redirectFound.label + ' خطای ریدایرکت ' + redirectFound.status + ' به ' + (redirectFound.location || '?') + ' برمی‌گرداند! (علت: پروکسی/Nginx/Caddy یا فایروال شبکه)';
+  } else if (localOk) {
+    summary = 'خود سرور Node.js فایل را سالم سرو می‌کند (200 OK)، اما از آدرس عمومی پاسخی دریافت نشد (فایروال یا NAT پورت ' + PORT + ' را بررسی کنید).';
+  } else {
+    summary = 'خطا در سرو فایل حتی روی localhost — وضعیت فایل‌های پوشه ota_bins را بررسی کنید.';
+  }
+  res.json({
+    ok: Boolean(best),
+    localOk,
+    bestUrl: best ? best.url : '',
+    summary,
+    fileName: libItem.fileName,
+    defaultPublicIp: DEFAULT_PUBLIC_IP,
+    webPort: PORT,
+    reqHost,
+    forwardedProto: String((req.headers && req.headers['x-forwarded-proto']) || ''),
+    candidates
+  });
+}
+
+app.get('/api/ota/diagnose', requireAdmin, handleOtaDiagnose);
+app.post('/api/ota/diagnose', requireAdmin, handleOtaDiagnose);
+
+app.delete('/api/ota/library/:id', requireAdmin, (req, res) => {
+  const id = String(req.params.id || '').trim();
+  const idx = otaBinLibrary.findIndex(x => x && x.id === id);
+  if (idx < 0) return res.status(404).json({ error: 'فایل در کتابخانه پیدا نشد' });
+  const [removed] = otaBinLibrary.splice(idx, 1);
+  if (removed && removed.storedName && /^lib_\\d+_[a-f0-9]{6,12}\\.bin$/.test(removed.storedName)) {
+    const full = path.resolve(OTA_DIR, removed.storedName);
+    if (full.startsWith(path.resolve(OTA_DIR) + path.sep) && fs.existsSync(full)) {
+      try { fs.unlinkSync(full); } catch (e) {}
+    }
+  }
+  scheduleSaveState();
+  res.json({ ok: true, items: otaBinLibrary });
+});
+
+app.post('/api/ota/upload', requireAdmin, async (req, res) => {
+  const targets = resolveOtaTargets(
+    req.query.deviceId || req.headers['x-ota-dev-id'],
+    req.query.deviceIds || req.headers['x-ota-dev-ids'],
+    req.query.target
+  );
+  if (!targets.length) return res.status(400).json({ error: 'حداقل یک باکس هدف (یا ALL) را انتخاب کنید' });
+
   let rawFileName = '';
   try {
     rawFileName = decodeURIComponent(String(req.headers['x-ota-filename'] || req.query.filename || '')).trim();
@@ -1820,58 +2323,96 @@ app.post('/api/ota/upload', requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'این فایل باینری ESP32 نیست (هدر 0xE9 ندارد)' });
   }
 
-  const curDev = devices[devId] || {};
-  const otaFreeKB = Number(curDev.otaFreeKB || 0);
-  if (otaFreeKB > 0 && req.body.length > otaFreeKB * 1024) {
-    return res.status(400).json({
-      error: 'حجم فایل (' + Math.round(req.body.length / 1024) + ' KB) از فضای آزاد پارتیشن OTA باکس (' + otaFreeKB + ' KB) بیشتر است! یک‌بار با کابل USB در Arduino IDE گزینه Partition Scheme را روی Minimal SPIFFS (1.9MB APP with OTA) بگذارید و آپلود کنید.'
-    });
+  let fwHint = '';
+  let notes = '';
+  try { fwHint = decodeURIComponent(String(req.query.fwHint || req.headers['x-ota-fwhint'] || '')); } catch (e) {}
+  try { notes = decodeURIComponent(String(req.query.notes || req.headers['x-ota-notes'] || '')); } catch (e) {}
+  const skipFreeCheck = String(req.query.skipFreeCheck || req.headers['x-ota-skip-free'] || '') === '1';
+  const autoResend = String(req.query.autoResend || req.headers['x-ota-auto-resend'] || '1') !== '0';
+  const legacyPlain = String(req.query.legacyPlain || req.headers['x-ota-legacy'] || '') === '1';
+  const usePlainFwPath = req.query.plainFw !== undefined ? String(req.query.plainFw) === '1' : Boolean(otaConfig.usePlainFwPath);
+  const baseUrl = String(req.query.baseUrl || req.headers['x-ota-base-url'] || '');
+
+  const libItem = upsertOtaBinLibrary(req.body, rawFileName, fwHint, notes);
+  const out = await queueOtaForDevices(req, targets, libItem, { skipFreeCheck, autoResend, legacyPlain, baseUrl, usePlainFwPath });
+  const firstFail = out.results.find(r => !r.ok);
+  if (targets.length === 1 && out.queuedCount === 0 && firstFail) {
+    return res.status(400).json({ error: firstFail.error, libraryItem: libItem, results: out.results, diag: out.diag });
   }
-
-  const online = isDeviceOnline(devId);
-  const safeDev = devId.replace(/[^a-zA-Z0-9_.-]/g, '');
-  const fname = 'fw_' + safeDev + '_' + Date.now() + '.bin';
-  const outPath = path.join(OTA_DIR, fname);
-  fs.writeFileSync(outPath, req.body);
-
-  const md5 = crypto.createHash('md5').update(req.body).digest('hex');
-  const hostHeader = String(req.headers.host || ('127.0.0.1:' + PORT));
-  const downloadUrl = 'http://' + hostHeader + '/api/device-ota/' + fname;
-
-  otaStatusByDevice[devId] = {
-    state: 'queued',
-    stage: 'queued',
-    pct: 0,
-    size: req.body.length,
-    md5,
-    fileName: rawFileName || fname,
-    prevFwVer: curDev.fwVer ? String(curDev.fwVer) : '',
-    prevUptimeSec: typeof curDev.uptimeSec === 'number' ? curDev.uptimeSec : null,
-    offlineAtSend: !online,
-    startedAt: Date.now(),
-    msg: online
-      ? 'فایل آماده شد؛ دستور دانلود برای ESP32 ارسال گردید'
-      : '⚠️ باکس فعلاً آفلاین است؛ فایل ذخیره شد و به محض آنلاین شدن دریافت می‌شود',
-    ts: Date.now()
-  };
-
-  client.publish('silentsho/' + devId + '/cmd/ota', JSON.stringify({
-    url: downloadUrl,
-    md5,
-    size: req.body.length,
-    otaHold: true,
-    otaHoldSec: 300
-  }));
-  pushEvent(devId, online ? 'info' : 'warn', 'دستور آپدیت فریمور از راه دور (OTA: ' + (rawFileName || fname) + ' · ' + Math.round(req.body.length / 1024) + ' KB · نگهداری ۵ دقیقه‌ای رله) ارسال شد' + (online ? '' : ' [باکس آفلاین بود]'));
-  scheduleSaveState();
+  const singleRes = targets.length === 1 ? out.results[0] : null;
   res.json({
     ok: true,
-    size: req.body.length,
-    md5,
-    url: downloadUrl,
-    offlineWarning: !online,
-    warning: online ? '' : '⚠️ باکس در لحظه ارسال آفلاین بود؛ تا آنلاین شدن ESP32 آپدیت شروع نمی‌شود.'
+    size: libItem.size,
+    md5: libItem.md5,
+    url: out.url,
+    diag: out.diag,
+    libraryItem: libItem,
+    queuedCount: out.queuedCount,
+    skippedCount: out.skippedCount,
+    results: out.results,
+    offlineWarning: singleRes ? !singleRes.online : false,
+    warning: singleRes && !singleRes.online ? '⚠️ باکس فعلاً آفلاین است؛ در صف ماند و به‌محض آنلاین شدن خودکار دانلود می‌شود.' : ''
   });
+});
+
+app.post('/api/ota/push', requireAdmin, async (req, res) => {
+  const { libraryId, deviceId, deviceIds, target, skipFreeCheck, autoResend, legacyPlain, baseUrl, usePlainFwPath } = req.body || {};
+  const libItem = otaBinLibrary.find(x => x && x.id === String(libraryId || ''));
+  if (!libItem || !fs.existsSync(path.join(OTA_DIR, libItem.storedName))) {
+    return res.status(404).json({ error: 'فایل انتخاب‌شده در کتابخانه سرور وجود ندارد' });
+  }
+  const targets = resolveOtaTargets(deviceId, deviceIds, target);
+  if (!targets.length) return res.status(400).json({ error: 'حداقل یک باکس هدف (یا ALL) را انتخاب کنید' });
+  const out = await queueOtaForDevices(req, targets, libItem, { skipFreeCheck, autoResend, legacyPlain, baseUrl, usePlainFwPath });
+  res.json({
+    ok: true,
+    url: out.url,
+    diag: out.diag,
+    libraryItem: libItem,
+    queuedCount: out.queuedCount,
+    skippedCount: out.skippedCount,
+    results: out.results
+  });
+});
+
+app.post('/api/ota/resend', requireAdmin, async (req, res) => {
+  const { deviceId, allQueued, usePlainFwPath, baseUrl } = req.body || {};
+  let resent = 0;
+  let lastUrl = '';
+  if (allQueued) {
+    for (const devId of Object.keys(otaStatusByDevice)) {
+      const rec = otaStatusByDevice[devId];
+      if (rec && rec.state === 'queued' && rec.storedName) {
+        const resolved = await resolveBestOtaUrl(req, rec.storedName, baseUrl, usePlainFwPath !== undefined ? Boolean(usePlainFwPath) : Boolean(otaConfig.usePlainFwPath));
+        rec.url = resolved.url;
+        rec.diag = resolved.diag;
+        lastUrl = rec.url;
+        publishOtaCommand(devId, rec);
+        pushEvent(devId, 'info', 'ارسال مجدد دستی دستور OTA (' + (rec.fileName || '') + ' · ' + rec.url + ' · تلاش #' + rec.sendCount + ')');
+        resent++;
+      }
+    }
+  } else {
+    const cleanId = normalizeDevId(String(deviceId || '').trim());
+    const rec = otaStatusByDevice[cleanId];
+    if (!rec || (!rec.url && !rec.storedName)) return res.status(404).json({ error: 'برای این باکس هیچ فایل OTA در صف ثبت نشده است' });
+    if (rec.storedName && fs.existsSync(path.join(OTA_DIR, rec.storedName))) {
+      const resolved = await resolveBestOtaUrl(req, rec.storedName, baseUrl, usePlainFwPath !== undefined ? Boolean(usePlainFwPath) : Boolean(otaConfig.usePlainFwPath));
+      rec.url = resolved.url;
+      rec.diag = resolved.diag;
+    }
+    lastUrl = rec.url;
+    rec.state = 'queued';
+    rec.stage = 'queued';
+    rec.pct = 0;
+    rec.msg = 'ارسال مجدد انجام شد (' + rec.url + ') — منتظر دریافت توسط ESP32...';
+    rec.ts = Date.now();
+    publishOtaCommand(cleanId, rec);
+    pushEvent(cleanId, 'info', 'ارسال مجدد دستی دستور OTA (' + (rec.fileName || '') + ' · ' + rec.url + ' · تلاش #' + rec.sendCount + ')');
+    resent = 1;
+  }
+  scheduleSaveState();
+  res.json({ ok: true, resent, url: lastUrl });
 });
 
 app.post('/api/ota/clear', requireAdmin, (req, res) => {
@@ -1882,18 +2423,8 @@ app.post('/api/ota/clear', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/device-ota/:tokenFile', (req, res) => {
-  const fname = String(req.params.tokenFile || '').trim();
-  if (!/^fw_[a-zA-Z0-9_.-]+_\\d+\\.bin$/.test(fname)) {
-    return res.status(400).send('Invalid firmware token');
-  }
-  const fullPath = path.resolve(OTA_DIR, fname);
-  if (!fullPath.startsWith(path.resolve(OTA_DIR) + path.sep) || !fs.existsSync(fullPath)) {
-    return res.status(404).send('Firmware file not found');
-  }
-  res.setHeader('Content-Type', 'application/octet-stream');
-  res.sendFile(fullPath);
-});
+app.get('/api/device-ota/:tokenFile', (req, res) => serveOtaBinary(req, res, req.params.tokenFile));
+app.get('/fw/:token', (req, res) => serveOtaBinary(req, res, req.params.token));
 
 app.post('/api/schedule', requireAuth, (req, res) => {
   const { deviceId, schedules } = req.body || {};
@@ -1930,6 +2461,15 @@ app.post('/api/miner', requireAuth, (req, res) => {
 
   const cmdPayload = Object.assign({}, payload);
   delete cmdPayload.deviceId;
+  if (action === 'scan') {
+    const prevScan = lastScanInfoByDevice[deviceId] || {};
+    lastScanInfoByDevice[deviceId] = Object.assign({}, prevScan, {
+      running: true,
+      pct: 1,
+      requestedAt: Date.now(),
+      ts: Date.now()
+    });
+  }
   client.publish('silentsho/' + deviceId + '/cmd/miner', JSON.stringify(cmdPayload));
   pushEvent(deviceId, 'info', 'فرمان ماینر (' + action + ')' + (ip ? ' روی ' + ip : ''));
   scheduleSaveState();
@@ -3869,13 +4409,13 @@ app.get('/sw.js', (req, res) => {
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.send([
-    "const CACHE='silentsho-pwa-v910';",
+    "const CACHE='silentsho-pwa-v913';",
     "const SHELL=['/pwa-192.png','/pwa-512.png','/apple-touch-icon.png','/manifest.webmanifest'];",
     "self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL).catch(()=>{})).then(()=>self.skipWaiting()));});",
     "self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});",
     "self.addEventListener('fetch',e=>{",
     "  const u=new URL(e.request.url);",
-    "  if(e.request.method!=='GET'||u.pathname.startsWith('/api/')||u.pathname.startsWith('/miner-proxy/'))return;",
+    "  if(e.request.method!=='GET'||u.pathname.startsWith('/api/')||u.pathname.startsWith('/fw/')||u.pathname.startsWith('/miner-proxy/'))return;",
     "  e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)));",
     "});"
   ].join('\\n'));
@@ -3889,7 +4429,7 @@ app.get('/app', (req, res) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log('SilentSho Pro v9.10 Multi-User Dashboard + Mobile PWA (/app) listening on port', PORT);
+  console.log('SilentSho Pro v9.13 Multi-User Dashboard + Mobile PWA (/app) listening on port', PORT);
 });`;
 }
 
@@ -4095,6 +4635,7 @@ export function buildDashboardHtml(): string {
 
     <div id="account-bar" class="card" style="display:none;padding:12px 16px;"></div>
     <div id="fleet-location-bar" style="display:none"></div>
+    <div id="fleet-ota-bar" style="display:none"></div>
     <div id="fleet-switcher-bar" style="display:none"></div>
     <div id="root"></div>
     <div id="admin-users-panel" style="display:none"></div>
@@ -4117,6 +4658,16 @@ const editingLabelDev = {};
 const confirmDeleteDev = {};
 const dirtyFormCache = {};
 const actionNoticeByDev = {};
+const fleetOtaSelected = {};
+let fleetOtaStatusMsg = '';
+let fleetOtaStatusColor = '#0369a1';
+let fleetOtaAutoResend = true;
+let fleetOtaSkipFree = false;
+let fleetOtaLegacyPlain = false;
+let fleetOtaPlainFw = false;
+let fleetOtaBaseUrl = '';
+let fleetOtaDiagHtml = '';
+let fleetOtaConfigLoaded = false;
 
 function esc(str) {
   return String(str == null ? '' : str)
@@ -4582,7 +5133,7 @@ function renderAdminFwArchiveCard() {
     '<h2 style="margin:0 0 8px;font-size:15px;">۵. آرشیو دائمی کدهای ESP32 و تاریخچه سازگاری نسخه‌ها (فقط مدیر کل)</h2>' +
     '<form id="fw-archive-form">' +
       '<div class="frow">' +
-        '<div><label>شماره نسخه (مثلاً 9.10)</label><input id="fwa-ver" dir="ltr" placeholder="9.10" required /></div>' +
+        '<div><label>شماره نسخه (مثلاً 9.13)</label><input id="fwa-ver" dir="ltr" placeholder="9.13" required /></div>' +
         '<div><label>یادداشت تغییرات</label><input id="fwa-notes" placeholder="پشتیبانی M30/M50/M61 + نگهداری رله OTA" /></div>' +
         '<div><label>فایل کد (.ino / .txt / .md)</label><input id="fwa-file" type="file" accept=".ino,.txt,.md,.json,.h,.cpp" required /></div>' +
       '</div>' +
@@ -4838,6 +5389,96 @@ function sortDeviceIds(ids) {
   return ids.slice().sort((a, b) => a.localeCompare(b));
 }
 
+function renderFleetOtaBar(sortedIds, data) {
+  const el = document.getElementById('fleet-ota-bar');
+  if (!el) return;
+  const isAdmin = Boolean(currentUser && currentUser.role === 'admin');
+  if (!isAdmin || activeAdminTab === 'users') {
+    el.style.display = 'none';
+    return;
+  }
+  const lib = Array.isArray(data.otaBinLibrary) ? data.otaBinLibrary : [];
+  if (data.otaConfig && !fleetOtaConfigLoaded) {
+    fleetOtaConfigLoaded = true;
+    if (data.otaConfig.publicBaseUrl && !fleetOtaBaseUrl) fleetOtaBaseUrl = String(data.otaConfig.publicBaseUrl);
+    fleetOtaPlainFw = Boolean(data.otaConfig.usePlainFwPath);
+  }
+  const srvNow = data.serverTime || Date.now();
+  let queuedCnt = 0;
+  for (const id of sortedIds) {
+    const rec = data.otaStatusByDevice && data.otaStatusByDevice[id];
+    if (rec && rec.state === 'queued') queuedCnt++;
+  }
+  const checksHtml = sortedIds.map(id => {
+    const d = data.devices[id] || {};
+    const isOn = (d.status !== 'offline') && Boolean(d.lastSeen && (srvNow - d.lastSeen < 18000));
+    const fwTxt = d.fwVer ? ('v' + esc(d.fwVer)) : 'قدیمی/نامشخص';
+    const checked = fleetOtaSelected[id] ? 'checked' : '';
+    const stRec = data.otaStatusByDevice && data.otaStatusByDevice[id];
+    const stTag = stRec ? (' · [' + esc(stRec.state) + (stRec.sendCount ? (' #' + stRec.sendCount) : '') + ']') : '';
+    return '<label style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid ' + (checked ? '#0284c7' : '#cbd5e1') + ';background:' + (checked ? '#e0f2fe' : '#fff') + ';border-radius:7px;font-size:11px;cursor:pointer;">' +
+      '<input type="checkbox" data-fota-chk="' + esc(id) + '" ' + checked + ' />' +
+      '<span>' + (isOn ? '🟢' : '🔴') + '</span>' +
+      '<span dir="ltr" style="font-family:monospace;font-weight:bold;">' + esc(id) + '</span>' +
+      '<span dir="ltr" style="font-size:10px;color:' + (d.fwVer ? '#0369a1' : '#b45309') + ';font-weight:bold;">' + fwTxt + '</span>' +
+      (d.otaFreeKB ? ('<span dir="ltr" style="font-size:10px;color:#64748b;">' + esc(d.otaFreeKB) + 'KB</span>') : '') +
+      '<span style="font-size:10px;color:#475569;">' + stTag + '</span>' +
+    '</label>';
+  }).join('');
+
+  const libRows = lib.slice(0, 8).map(it =>
+    '<tr>' +
+      '<td dir="ltr" style="font-family:monospace;font-weight:bold;font-size:11px;">' + esc(it.fileName) + (it.fwHint ? (' <span class="badge b-ok">' + esc(it.fwHint) + '</span>') : '') + '</td>' +
+      '<td dir="ltr" style="font-size:11px;">' + Math.round(Number(it.size || 0) / 1024) + ' KB</td>' +
+      '<td dir="ltr" style="font-family:monospace;font-size:10px;">' + esc((it.md5 || '').slice(0, 8)) + '</td>' +
+      '<td dir="ltr" style="font-size:10px;">' + esc(fmtDateTime(it.uploadedAt)) + '</td>' +
+      '<td style="white-space:nowrap;">' +
+        '<button class="btn sec" type="button" data-fota-push-lib="' + esc(it.id) + '">ارسال به انتخاب‌شده‌ها</button> ' +
+        '<button class="btn darkbtn" type="button" data-fota-push-all="' + esc(it.id) + '">ارسال به همه</button> ' +
+        '<button class="btn off" type="button" data-fota-del-lib="' + esc(it.id) + '">حذف</button>' +
+      '</td>' +
+    '</tr>'
+  ).join('');
+
+  const selCount = sortedIds.filter(id => fleetOtaSelected[id]).length;
+  el.style.display = 'block';
+  el.innerHTML =
+    '<div class="card" style="border:2px solid #0284c7;background:#f0f9ff;padding:13px 15px;">' +
+      '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+        '<div>' +
+          '<strong style="font-size:14px;color:#0c4a6e;">🔄 مرکز دائمی آپدیت از راه دور تمام ماژول‌ها (Remote OTA — قدیمی، فعلی و آینده)</strong>' +
+          '<div style="font-size:11px;color:#0369a1;margin-top:2px;">سرور قبل از ارسال، لینک دانلود را خودکار تست می‌کند و در صورت ریدایرکت <code dir="ltr">308</code> به‌شکل خودکار از IP مستقیم و مسیر جایگزین <code dir="ltr">/fw/</code> (سازگار با تمام ماژول‌های قدیمی مشتری بدون کابل) استفاده می‌نماید.</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
+          '<span class="badge ' + (queuedCnt > 0 ? 'b-warn' : 'b-ok') + '">در صف ارسال: ' + queuedCnt + '</span>' +
+          '<button class="btn" type="button" data-fota-sel="all">انتخاب همه</button>' +
+          '<button class="btn" type="button" data-fota-sel="legacy">فقط قدیمی/نامشخص</button>' +
+          '<button class="btn" type="button" data-fota-sel="online">فقط آنلاین</button>' +
+          '<button class="btn" type="button" data-fota-sel="none">پاک‌کردن انتخاب</button>' +
+          '<button class="btn sec" type="button" id="fleet-ota-diag-btn">تست لینک دانلود (عیب‌یابی 308)</button>' +
+          (queuedCnt > 0 ? '<button class="btn warnbtn" type="button" id="fleet-ota-resend-all-btn">ارسال مجدد همه صف‌ها</button>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px;">' + (checksHtml || '<span style="font-size:12px;color:#64748b;">هنوز ماژولی ثبت نشده است.</span>') + '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;border:1px solid #bae6fd;border-radius:9px;padding:9px 10px;">' +
+        '<input id="fleet-ota-file" type="file" accept=".bin" style="max-width:250px;" />' +
+        '<input id="fleet-ota-hint" dir="ltr" placeholder="برچسب نسخه (مثلاً v9.13)" style="width:140px;" />' +
+        '<input id="fleet-ota-base" dir="ltr" value="' + esc(fleetOtaBaseUrl) + '" placeholder="Base URL (مثلاً http://' + esc((data.otaConfig && data.otaConfig.defaultPublicIp) || '185.43.33.11') + ':' + esc((data.otaConfig && data.otaConfig.webPort) || 3000) + ')" style="width:240px;" />' +
+        '<button class="btn" type="button" id="fleet-ota-save-cfg-btn">ذخیره Base URL</button>' +
+        '<button class="btn darkbtn" type="button" id="fleet-ota-send-btn">آپلود و ارسال OTA (' + selCount + ' انتخاب‌شده)</button>' +
+      '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-top:7px;font-size:11px;color:#0f172a;">' +
+        '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fota-opt-auto" ' + (fleetOtaAutoResend ? 'checked' : '') + ' /> ارسال مجدد خودکار هنگام آنلاین‌شدن (<code dir="ltr">autoResend</code>)</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fota-opt-skipfree" ' + (fleetOtaSkipFree ? 'checked' : '') + ' /> رد کردن بررسی <code dir="ltr">otaFreeKB</code> (مخصوص ماژول‌های قدیمی)</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fota-opt-legacy" ' + (fleetOtaLegacyPlain ? 'checked' : '') + ' /> بسته ساده <code dir="ltr">{url}</code> برای فریمورهای خیلی قدیمی</label>' +
+        '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="fota-opt-plainfw" ' + (fleetOtaPlainFw ? 'checked' : '') + ' /> مسیر جایگزین بدون <code dir="ltr">.bin</code> (<code dir="ltr">/fw/...</code>)</label>' +
+      '</div>' +
+      (fleetOtaStatusMsg ? ('<div id="fleet-ota-msg" style="font-size:11.5px;font-weight:bold;margin-top:6px;color:' + esc(fleetOtaStatusColor) + ';">' + esc(fleetOtaStatusMsg) + '</div>') : '<div id="fleet-ota-msg" style="font-size:11px;color:#475569;margin-top:4px;">فقط فایل اصلی برنامه مثل <code dir="ltr">sketch_nov16a.ino.bin</code> (هرگز <code dir="ltr">merged.bin</code> ندهید).</div>') +
+      (fleetOtaDiagHtml ? ('<div id="fleet-ota-diag-box" style="margin-top:8px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:11px;">' + fleetOtaDiagHtml + '</div>') : '') +
+      (lib.length ? ('<div style="overflow-x:auto;margin-top:9px;"><div style="font-size:11.5px;font-weight:bold;color:#0c4a6e;margin-bottom:4px;">📚 کتابخانه دائمی فایل‌های .ino.bin آماده ارسال (یک‌بار آپلود · همیشه در دسترس):</div><table><thead><tr><th>نام فایل</th><th>حجم</th><th>MD5</th><th>تاریخ آپلود</th><th>ارسال سریع</th></tr></thead><tbody>' + libRows + '</tbody></table></div>') : '') +
+    '</div>';
+}
+
 function renderFleetSwitcherBar(sortedIds, data) {
   const el = document.getElementById('fleet-switcher-bar');
   if (!el) return;
@@ -4923,6 +5564,7 @@ function renderApp() {
 
   renderCustomerAccountBar();
   renderFleetLocationBar(ids, data);
+  renderFleetOtaBar(ids, data);
   renderFleetSwitcherBar(ids, data);
 
   if (isAdmin && activeAdminTab === 'users') {
@@ -5171,11 +5813,31 @@ function renderApp() {
       : '';
 
     const scanInfo = (data.lastScanInfoByDevice && data.lastScanInfoByDevice[id]) || null;
-    const scanDiagHtml = scanInfo && scanInfo.subnet
-      ? ('<div style="font-size:11px;color:#334155;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;margin-bottom:8px;">' +
-          'آخرین اسکن شبکه: <code dir="ltr">' + esc(scanInfo.subnet) + '</code> · میزبان‌های باز (4028/80/443): <b>' + esc(scanInfo.hits) + '</b> · ماینرهای شناسایی‌شده: <b>' + esc(scanInfo.minersCount) + '</b> · مدت: <span dir="ltr">' + esc(scanInfo.ms) + 'ms</span>' +
-        '</div>')
-      : '';
+    const isLegacyScanFw = !d.fwVer || String(d.fwVer).localeCompare('9.13', undefined, { numeric: true }) < 0;
+    const scanRunningUi = Boolean(scanInfo && scanInfo.running && (data.serverTime - Number(scanInfo.ts || 0) < 45000));
+    const curMinTargets = (d.prot && typeof d.prot.minTargets === 'string') ? d.prot.minTargets : '';
+    const scanDiagHtml =
+      '<div style="font-size:11px;color:#334155;background:' + (scanRunningUi ? '#eff6ff' : '#f1f5f9') + ';border:1px solid ' + (scanRunningUi ? '#93c5fd' : '#cbd5e1') + ';border-radius:8px;padding:7px 10px;margin-bottom:8px;line-height:1.8;">' +
+        (scanRunningUi
+          ? ('⏳ <b>در حال اسکن سریع موازی شبکه ماینرها... ' + esc(scanInfo.pct || 0) + '%</b> · <span style="color:#1e40af">لطفاً ۵ تا ۲۰ ثانیه صبر کنید.</span>')
+          : (scanInfo && scanInfo.subnet
+              ? ('آخرین اسکن شبکه: <code dir="ltr">' + esc(scanInfo.subnet) + '</code>' +
+                 (scanInfo.targets ? (' (' + esc(scanInfo.targets) + ' آدرس)') : '') +
+                 ' · میزبان‌های باز (4028/80/443): <b>' + esc(scanInfo.hits || 0) + '</b>' +
+                 ' · ماینرهای شناسایی‌شده: <b>' + esc(scanInfo.minersCount ?? miners.length) + '</b>' +
+                 ' · مدت: <span dir="ltr">' + esc(scanInfo.ms || 0) + 'ms</span>' +
+                 (scanInfo.openIps ? (' · <span style="color:#b45309">IPهای باز بدون پاسخ کامل API: <code dir="ltr">' + esc(scanInfo.openIps) + '</code></span>') : '') +
+                 (scanInfo.postCode && Number(scanInfo.postCode) !== 200 ? (' · <span style="color:#b91c1c">خطای ارسال لیست به سرور: HTTP ' + esc(scanInfo.postCode) + '</span>') : ''))
+              : 'هنوز گزارش اسکنی از این باکس نرسیده است — دکمه «اسکن مجدد شبکه» را بزنید.')) +
+        ((d.ip || d.gw || d.mask) ? ('<div style="font-size:10.5px;color:#475569;margin-top:2px;">شبکه ESP32: <code dir="ltr">IP ' + esc(d.ip || '-') + '</code> · <code dir="ltr">GW ' + esc(d.gw || '-') + '</code> · <code dir="ltr">Mask ' + esc(d.mask || '-') + '</code></div>') : '') +
+        (miners.length === 0 && !scanRunningUi
+          ? ('<div style="font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fdba74;border-radius:6px;padding:5px 8px;margin-top:5px;">' +
+              '<b>راهنمای تشخیص:</b> ' +
+              (isLegacyScanFw ? ('این باکس روی نسخه قدیمی (<code dir="ltr">v' + esc(d.fwVer || '?') + '</code>) است که در نوسان MQTT اسکن را قطع می‌کرد؛ لطفاً از نوار OTA بالا به <b>v9.13</b> آپدیت کنید. · ') : '') +
+              'اگر ماینرها در سابنت دیگری هستند (مثلاً مودم وای‌فای <code dir="ltr">192.168.1.x</code> و ماینرها <code dir="ltr">192.168.0.x</code> یا <code dir="ltr">10.x.x.x</code>)، آن را در کادر پایین وارد کنید. همچنین مطمئن شوید <b>AP Isolation / Client Isolation</b> در مودم خاموش است.' +
+            '</div>')
+          : '') +
+      '</div>';
 
     const subTab = boxSubTabByDev[id] || 'live';
     const cardHeaderHtml =
@@ -5239,12 +5901,18 @@ function renderApp() {
       '<div style="overflow-x:auto;">' +
         phaseAmpsStripHtml +
         scanDiagHtml +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;margin-bottom:8px;">' +
+          '<div style="flex:1;min-width:210px;"><label style="display:block;font-size:10.5px;color:#475569;margin-bottom:2px;">IP دستی ماینرها / سابنت اضافی (مثلاً <code dir="ltr">192.168.0.x,192.168.1.105</code> یا <code dir="ltr">192.168.1.100-150</code>)</label>' +
+            '<input id="miner-targets-' + esc(id) + '" dir="ltr" value="' + esc(curMinTargets) + '" placeholder="خالی = فقط سابنت مودم ESP32" style="width:100%;padding:5px 8px;font-size:12px;" /></div>' +
+          '<button class="btn sec" type="button" data-act="saveminertargets" data-dev="' + esc(id) + '">ذخیره و اسکن فوری</button>' +
+          '<button class="btn darkbtn" type="button" data-act="scan" data-dev="' + esc(id) + '">اسکن مجدد شبکه</button>' +
+          '<span id="mt-msg-' + esc(id) + '" style="font-size:11px;color:#0369a1;width:100%;"></span>' +
+        '</div>' +
         '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
           '<h3 style="margin:0;font-size:14px;">ماینرهای شبکه محلی (' + miners.length + ') — سازگار با Whatsminer M30/M50/M61، Antminer و تمام برندها</h3>' +
-          '<button class="btn sec" data-act="scan" data-dev="' + esc(id) + '">اسکن مجدد شبکه</button>' +
         '</div>' +
         '<table><thead><tr><th>IP</th><th>برند و مدل</th><th>فاز برق</th><th>هش‌ریت</th><th>دمای چیپ</th><th>فن ماکزیمم</th><th>پاور (V / A / W)</th><th>استخر فعال</th><th>کنترل کامل</th></tr></thead>' +
-        '<tbody>' + (minerRows || '<tr><td colspan="9" style="text-align:center;color:#64748b">ماینری روی شبکه پیدا نشد؛ روی دکمه «اسکن مجدد شبکه» بزنید و وضعیت میزبان‌های باز بالا را بررسی کنید.</td></tr>') + '</tbody></table>' +
+        '<tbody>' + (minerRows || '<tr><td colspan="9" style="text-align:center;color:#64748b">ماینری روی شبکه پیدا نشد؛ روی دکمه «اسکن مجدد شبکه» بزنید یا IP دستی ماینرها / سابنت اضافی را بالا ثبت کنید.</td></tr>') + '</tbody></table>' +
       '</div>';
 
     const chartsPaneHtml =
@@ -5324,9 +5992,44 @@ function renderApp() {
       (subTab === 'ota' && isAdmin) ? otaPaneHtml :
       livePaneHtml;
 
+    const inlineOtaBarHtml = isAdmin
+      ? ('<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:9px;padding:8px 10px;margin-bottom:10px;">' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' +
+            '<strong style="font-size:11.5px;color:#1e3a8a;">🔄 آپدیت از راه دور (OTA):</strong>' +
+            '<span class="pill-info" dir="ltr">FW: ' + esc(d.fwVer ? ('v' + d.fwVer) : 'قدیمی/نامشخص') + ' · Free: ' + esc(d.otaFreeKB ? (d.otaFreeKB + ' KB') : '-') + '</span>' +
+            '<input id="ota-inline-file-' + esc(id) + '" type="file" accept=".bin" style="max-width:210px;background:#fff;font-size:11px;" />' +
+            '<button class="btn darkbtn" type="button" data-act="otaup" data-dev="' + esc(id) + '">آپلود و ارسال .ino.bin</button>' +
+            ((Array.isArray(data.otaBinLibrary) && data.otaBinLibrary.length > 0)
+              ? '<button class="btn sec" type="button" data-act="otapushlatest" data-dev="' + esc(id) + '">ارسال آخرین فایل کتابخانه</button>'
+              : '') +
+            ((otaInfo && otaInfo.url)
+              ? '<button class="btn warnbtn" type="button" data-act="otaresend" data-dev="' + esc(id) + '">ارسال مجدد</button>'
+              : '') +
+            (otaInfo ? '<button class="btn" type="button" data-act="otaclear" data-dev="' + esc(id) + '">پاک‌کردن</button>' : '') +
+          '</div>' +
+          '<div id="ota-inline-msg-' + esc(id) + '" style="font-size:10.5px;font-weight:bold;margin-top:4px;color:' + ((otaInfo && otaInfo.state === 'error') ? '#b91c1c' : ((otaInfo && otaInfo.state === 'done') ? '#15803d' : '#0369a1')) + ';">' +
+            (otaInfo
+              ? (esc(otaInfo.msg || otaInfo.state) +
+                 (otaInfo.pct != null ? (' — ' + esc(otaInfo.pct) + '%') : '') +
+                 (otaInfo.fileName ? (' · [' + esc(otaInfo.fileName) + ']') : '') +
+                 (otaInfo.sendCount ? (' · تلاش #' + esc(otaInfo.sendCount)) : ''))
+              : 'همیشه در دسترس روی همه تب‌ها — برای ارسال گروهی یا کتابخانه فایل‌ها از پنل بالای صفحه استفاده کنید.') +
+          '</div>' +
+          ((otaInfo && otaInfo.url)
+            ? ('<div style="font-size:10px;color:#475569;margin-top:3px;word-break:break-all;" dir="ltr">URL: <code>' + esc(otaInfo.url) + '</code>' +
+               (otaInfo.diag && otaInfo.diag.status ? (' · probe: <b>' + esc(otaInfo.diag.status) + '</b>' + (otaInfo.diag.location ? (' → ' + esc(otaInfo.diag.location)) : '')) : '') +
+               ' <button class="btn sec" type="button" style="font-size:10px;padding:2px 6px;margin-right:4px;" data-act="otaresendfw" data-dev="' + esc(id) + '">ارسال مجدد با /fw/</button></div>')
+            : '') +
+          ((otaInfo && String(otaInfo.msg || '').includes('308'))
+            ? '<div style="font-size:10.5px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:5px 7px;margin-top:4px;"><b>علت خطای 308:</b> سرور یا پروکسی/فایروال بین باکس و سرور پاسخ <code>308 Permanent Redirect</code> (معمولاً تغییر اجباری از HTTP به HTTPS) برگردانده است. روی دکمه <b>«تست لینک دانلود (عیب‌یابی 308)»</b> در کارت بالای صفحه بزنید یا از دکمه <b>«ارسال مجدد با /fw/»</b> استفاده کنید — نیاز به کابل USB نیست.</div>'
+            : '') +
+        '</div>')
+      : '';
+
     return '<div class="card">' +
       cardHeaderHtml +
       offBannerHtml +
+      inlineOtaBarHtml +
       subTabsHtml +
       activePaneHtml +
     '</div>';
@@ -5547,24 +6250,37 @@ document.getElementById('root').addEventListener('click', async function(e) {
   } else if (act === 'relaytest') {
     postJson('/api/relay', { deviceId: dev, mode: 'test_60s' }, 'POST', dev);
   } else if (act === 'otaup') {
-    const fi = document.getElementById('ota-file-' + dev);
-    const msgEl = document.getElementById('ota-msg-' + dev);
+    const fiInline = document.getElementById('ota-inline-file-' + dev);
+    const fiTab = document.getElementById('ota-file-' + dev);
+    const fi = (fiInline && fiInline.files && fiInline.files[0]) ? fiInline : fiTab;
+    const msgEl = document.getElementById('ota-msg-' + dev) || document.getElementById('ota-inline-msg-' + dev);
+    const msgInline = document.getElementById('ota-inline-msg-' + dev);
+    const setMsg = (txt, col) => {
+      if (msgEl) { msgEl.style.color = col; msgEl.textContent = txt; }
+      if (msgInline) { msgInline.style.color = col; msgInline.textContent = txt; }
+    };
     if (!fi || !fi.files || !fi.files[0]) {
-      if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = 'لطفاً ابتدا فایل اصلی .ino.bin را انتخاب کنید'; }
+      setMsg('لطفاً ابتدا فایل اصلی .ino.bin را انتخاب کنید', '#b91c1c');
       return;
     }
     const file = fi.files[0];
     if (/(merged|bootloader|partitions|boot_app0|_flashed)/i.test(file.name)) {
-      if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = 'فایل اشتباه است (' + file.name + ')! فقط فایل اصلی برنامه مثل sketch_nov16a.ino.bin را انتخاب کنید.'; }
+      setMsg('فایل اشتباه است (' + file.name + ')! فقط فایل اصلی برنامه مثل sketch_nov16a.ino.bin را انتخاب کنید.', '#b91c1c');
       return;
     }
     if (file.size < 100000 || file.size > 2000000) {
-      if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = 'حجم فایل (' + Math.round(file.size / 1024) + ' KB) برای OTA نامعتبر است! نباید کمتر از ۱۰۰KB یا بیشتر از ۲MB باشد.'; }
+      setMsg('حجم فایل (' + Math.round(file.size / 1024) + ' KB) برای OTA نامعتبر است! نباید کمتر از ۱۰۰KB یا بیشتر از ۲MB باشد.', '#b91c1c');
       return;
     }
-    if (msgEl) { msgEl.style.color = '#0369a1'; msgEl.textContent = 'در حال آپلود فایل ' + file.name + ' (' + Math.round(file.size / 1024) + ' KB) به سرور...'; }
+    setMsg('در حال آپلود فایل ' + file.name + ' (' + Math.round(file.size / 1024) + ' KB) به سرور...', '#0369a1');
     try {
-      const upRes = await fetch('/api/ota/upload?deviceId=' + encodeURIComponent(dev), {
+      const q = '?deviceId=' + encodeURIComponent(dev) +
+        '&autoResend=' + (fleetOtaAutoResend ? '1' : '0') +
+        '&skipFreeCheck=' + (fleetOtaSkipFree ? '1' : '0') +
+        '&legacyPlain=' + (fleetOtaLegacyPlain ? '1' : '0') +
+        '&plainFw=' + (fleetOtaPlainFw ? '1' : '0') +
+        (fleetOtaBaseUrl ? ('&baseUrl=' + encodeURIComponent(fleetOtaBaseUrl)) : '');
+      const upRes = await fetch('/api/ota/upload' + q, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/octet-stream',
@@ -5575,17 +6291,54 @@ document.getElementById('root').addEventListener('click', async function(e) {
       });
       const uj = await upRes.json();
       if (!upRes.ok) {
-        if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = uj.error || 'خطا در آپلود OTA'; }
+        setMsg(uj.error || 'خطا در آپلود OTA', '#b91c1c');
       } else {
-        if (msgEl) {
-          msgEl.style.color = uj.offlineWarning ? '#b45309' : '#15803d';
-          msgEl.textContent = uj.offlineWarning ? uj.warning : 'فایل به باکس ارسال شد! منتظر دانلود و ریستارت ESP32...';
-        }
+        setMsg(uj.offlineWarning ? uj.warning : ('فایل در کتابخانه سرور ذخیره و ارسال شد' + (uj.diag && uj.diag.fallbackUsed ? ' (لینک مستقیم جایگزین برای عبور از 308 انتخاب شد ✅)' : '!') + ' منتظر دانلود و ریستارت ESP32...'), uj.offlineWarning ? '#b45309' : '#15803d');
         setTimeout(load, 800);
       }
     } catch (err) {
-      if (msgEl) { msgEl.style.color = '#b91c1c'; msgEl.textContent = 'خطای شبکه هنگام آپلود'; }
+      setMsg('خطای شبکه هنگام آپلود', '#b91c1c');
     }
+  } else if (act === 'otaresend' || act === 'otaresendfw') {
+    const r = await fetch('/api/ota/resend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: dev,
+        usePlainFwPath: act === 'otaresendfw' ? true : fleetOtaPlainFw,
+        baseUrl: fleetOtaBaseUrl
+      })
+    });
+    const j = await r.json().catch(() => ({}));
+    const msgInline = document.getElementById('ota-inline-msg-' + dev);
+    if (msgInline) {
+      msgInline.style.color = r.ok ? '#15803d' : '#b91c1c';
+      msgInline.textContent = r.ok ? ('دستور دانلود OTA مجدداً ارسال شد ✅ ' + (j.url || '')) : (j.error || 'خطا در ارسال مجدد');
+    }
+    setTimeout(load, 600);
+  } else if (act === 'otapushlatest') {
+    const lib = (lastData && Array.isArray(lastData.otaBinLibrary)) ? lastData.otaBinLibrary : [];
+    if (!lib.length) return;
+    const r = await fetch('/api/ota/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        libraryId: lib[0].id,
+        deviceId: dev,
+        skipFreeCheck: fleetOtaSkipFree,
+        autoResend: fleetOtaAutoResend,
+        legacyPlain: fleetOtaLegacyPlain,
+        usePlainFwPath: fleetOtaPlainFw,
+        baseUrl: fleetOtaBaseUrl
+      })
+    });
+    const j = await r.json().catch(() => ({}));
+    const msgInline = document.getElementById('ota-inline-msg-' + dev);
+    if (msgInline) {
+      msgInline.style.color = r.ok ? '#15803d' : '#b91c1c';
+      msgInline.textContent = r.ok ? ('آخرین فایل کتابخانه (' + lib[0].fileName + ') ارسال شد ✅') : (j.error || 'خطا در ارسال');
+    }
+    setTimeout(load, 600);
   } else if (act === 'otaclear') {
     await postJson('/api/ota/clear', { deviceId: dev });
     if (lastData && lastData.otaStatusByDevice) delete lastData.otaStatusByDevice[dev];
@@ -5632,7 +6385,26 @@ document.getElementById('root').addEventListener('click', async function(e) {
     }
     postJson('/api/config', { deviceId: dev, config: { phaseCount: val } });
   } else if (act === 'scan') {
+    if (lastData && lastData.lastScanInfoByDevice) {
+      lastData.lastScanInfoByDevice[dev] = Object.assign({}, lastData.lastScanInfoByDevice[dev] || {}, { running: true, pct: 1, ts: Date.now() });
+      renderApp();
+    }
     postJson('/api/miner', { deviceId: dev, action: 'scan' });
+  } else if (act === 'saveminertargets') {
+    const mtEl = document.getElementById('miner-targets-' + dev);
+    const mtMsg = document.getElementById('mt-msg-' + dev);
+    const val = mtEl ? mtEl.value.trim() : '';
+    if (lastData && lastData.devices && lastData.devices[dev]) {
+      if (!lastData.devices[dev].prot) lastData.devices[dev].prot = {};
+      lastData.devices[dev].prot.minTargets = val;
+    }
+    if (lastData && lastData.lastScanInfoByDevice) {
+      lastData.lastScanInfoByDevice[dev] = Object.assign({}, lastData.lastScanInfoByDevice[dev] || {}, { running: true, pct: 1, ts: Date.now() });
+    }
+    await postJson('/api/config', { deviceId: dev, config: { minerTargets: val } }, 'POST', dev);
+    await postJson('/api/miner', { deviceId: dev, action: 'scan' }, 'POST', dev);
+    if (mtMsg) { mtMsg.style.color = '#15803d'; mtMsg.textContent = val ? ('لیست هدف (' + val + ') ذخیره و اسکن فوری آغاز شد ✅') : 'حالت خودکار فعال و اسکن فوری آغاز شد ✅'; }
+    renderApp();
   } else if (act === 'unlock') {
     postJson('/api/config', { deviceId: dev, config: { unlock: true } });
   } else if (act === 'reboot') {
@@ -6005,6 +6777,210 @@ document.getElementById('admin-users-panel').addEventListener('click', async fun
   }
 });
 
+// ================= کنترل‌کننده‌های پنل دائمی آپدیت ناوگان (Fleet & Library OTA) =================
+const fleetOtaBarEl = document.getElementById('fleet-ota-bar');
+if (fleetOtaBarEl) {
+  fleetOtaBarEl.addEventListener('change', function(e) {
+    const t = e.target;
+    if (!t) return;
+    if (t.hasAttribute('data-fota-chk')) {
+      fleetOtaSelected[t.getAttribute('data-fota-chk')] = Boolean(t.checked);
+      renderApp();
+    } else if (t.id === 'fota-opt-auto') {
+      fleetOtaAutoResend = Boolean(t.checked);
+    } else if (t.id === 'fota-opt-skipfree') {
+      fleetOtaSkipFree = Boolean(t.checked);
+    } else if (t.id === 'fota-opt-legacy') {
+      fleetOtaLegacyPlain = Boolean(t.checked);
+    } else if (t.id === 'fota-opt-plainfw') {
+      fleetOtaPlainFw = Boolean(t.checked);
+    } else if (t.id === 'fleet-ota-base') {
+      fleetOtaBaseUrl = String(t.value || '').trim();
+    }
+  });
+  fleetOtaBarEl.addEventListener('input', function(e) {
+    if (e.target && e.target.id === 'fleet-ota-base') {
+      fleetOtaBaseUrl = String(e.target.value || '').trim();
+    }
+  });
+  fleetOtaBarEl.addEventListener('click', async function(e) {
+    const selBtn = e.target.closest('button[data-fota-sel]');
+    if (selBtn && lastData && lastData.devices) {
+      const mode = selBtn.getAttribute('data-fota-sel');
+      const srvNow = lastData.serverTime || Date.now();
+      for (const id of Object.keys(lastData.devices)) {
+        const d = lastData.devices[id] || {};
+        const isOn = (d.status !== 'offline') && Boolean(d.lastSeen && (srvNow - d.lastSeen < 18000));
+        if (mode === 'all') fleetOtaSelected[id] = true;
+        else if (mode === 'none') fleetOtaSelected[id] = false;
+        else if (mode === 'online') fleetOtaSelected[id] = isOn;
+        else if (mode === 'legacy') fleetOtaSelected[id] = !d.fwVer || String(d.fwVer).localeCompare('9.13', undefined, { numeric: true }) < 0;
+      }
+      renderApp();
+      return;
+    }
+    if (e.target && e.target.id === 'fleet-ota-save-cfg-btn') {
+      const baseEl = document.getElementById('fleet-ota-base');
+      if (baseEl) fleetOtaBaseUrl = String(baseEl.value || '').trim();
+      const r = await fetch('/api/ota/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ publicBaseUrl: fleetOtaBaseUrl, usePlainFwPath: fleetOtaPlainFw })
+      });
+      const j = await r.json().catch(() => ({}));
+      fleetOtaStatusColor = r.ok ? '#15803d' : '#b91c1c';
+      fleetOtaStatusMsg = r.ok ? 'تنظیمات Base URL / مسیر دانلود روی سرور ذخیره شد ✅' : (j.error || 'خطا در ذخیره');
+      renderApp();
+      setTimeout(load, 400);
+      return;
+    }
+    if (e.target && e.target.id === 'fleet-ota-diag-btn') {
+      fleetOtaStatusColor = '#0369a1';
+      fleetOtaStatusMsg = 'در حال تست تمام مسیرهای دانلود OTA روی سرور...';
+      fleetOtaDiagHtml = '';
+      renderApp();
+      const r = await fetch('/api/ota/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: fleetOtaBaseUrl })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j && Array.isArray(j.candidates) && j.candidates.length) {
+        fleetOtaStatusColor = j.ok ? '#15803d' : '#b91c1c';
+        fleetOtaStatusMsg = j.summary || 'تست انجام شد.';
+        fleetOtaDiagHtml =
+          '<div style="font-weight:bold;margin-bottom:5px;">نتیجه تست دانلود <code dir="ltr">' + esc(j.fileName || '') + '</code> (پروکسی proto: <code dir="ltr">' + esc(j.forwardedProto || 'none') + '</code> · host: <code dir="ltr">' + esc(j.reqHost || '-') + '</code>):</div>' +
+          '<table style="font-size:10.5px;"><thead><tr><th>مسیر</th><th>آدرس URL</th><th>کد HTTP</th><th>نتیجه / ریدایرکت</th></tr></thead><tbody>' +
+          j.candidates.map(c =>
+            '<tr><td dir="ltr" style="font-family:monospace;">' + esc(c.label) + '</td>' +
+            '<td dir="ltr" style="font-family:monospace;word-break:break-all;">' + esc(c.url) + '</td>' +
+            '<td dir="ltr"><b>' + esc(c.status || 'ERR') + '</b></td>' +
+            '<td dir="ltr" style="color:' + (c.ok ? '#15803d' : '#b91c1c') + ';">' + esc(c.ok ? ('200 OK · 0xE9 (' + Math.round((c.contentLength || 0) / 1024) + 'KB)') : (c.location ? ('→ ' + c.location) : (c.error || 'FAIL'))) + '</td></tr>'
+          ).join('') +
+          '</tbody></table>';
+      } else {
+        fleetOtaStatusColor = '#b45309';
+        fleetOtaStatusMsg = (j && j.error) || 'خطا در اجرای تست';
+      }
+      renderApp();
+      return;
+    }
+    if (e.target && e.target.id === 'fleet-ota-resend-all-btn') {
+      const r = await fetch('/api/ota/resend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allQueued: true, usePlainFwPath: fleetOtaPlainFw, baseUrl: fleetOtaBaseUrl })
+      });
+      const j = await r.json().catch(() => ({}));
+      fleetOtaStatusColor = r.ok ? '#15803d' : '#b91c1c';
+      fleetOtaStatusMsg = r.ok ? ('تعداد ' + (j.resent || 0) + ' دستور OTA مجدداً ارسال شد ✅') : (j.error || 'خطا در ارسال مجدد');
+      renderApp();
+      setTimeout(load, 500);
+      return;
+    }
+    if (e.target && e.target.id === 'fleet-ota-send-btn') {
+      const fi = document.getElementById('fleet-ota-file');
+      const hintEl = document.getElementById('fleet-ota-hint');
+      const baseEl = document.getElementById('fleet-ota-base');
+      if (baseEl) fleetOtaBaseUrl = String(baseEl.value || '').trim();
+      const targetIds = Object.keys(fleetOtaSelected).filter(id => fleetOtaSelected[id]);
+      if (!targetIds.length) {
+        fleetOtaStatusColor = '#b91c1c';
+        fleetOtaStatusMsg = 'ابتدا حداقل یک باکس را تیک بزنید (یا روی «انتخاب همه» بزنید).';
+        renderApp();
+        return;
+      }
+      if (!fi || !fi.files || !fi.files[0]) {
+        fleetOtaStatusColor = '#b91c1c';
+        fleetOtaStatusMsg = 'ابتدا فایل اصلی .ino.bin را انتخاب کنید.';
+        renderApp();
+        return;
+      }
+      const file = fi.files[0];
+      if (/(merged|bootloader|partitions|boot_app0|_flashed)/i.test(file.name)) {
+        fleetOtaStatusColor = '#b91c1c';
+        fleetOtaStatusMsg = 'فایل اشتباه است (' + file.name + ')! فقط .ino.bin اصلی مجاز است.';
+        renderApp();
+        return;
+      }
+      fleetOtaStatusColor = '#0369a1';
+      fleetOtaStatusMsg = 'در حال آپلود و ارسال ' + file.name + ' به ' + targetIds.length + ' باکس...';
+      const q = '?deviceIds=' + encodeURIComponent(targetIds.join(',')) +
+        '&autoResend=' + (fleetOtaAutoResend ? '1' : '0') +
+        '&skipFreeCheck=' + (fleetOtaSkipFree ? '1' : '0') +
+        '&legacyPlain=' + (fleetOtaLegacyPlain ? '1' : '0') +
+        '&plainFw=' + (fleetOtaPlainFw ? '1' : '0') +
+        (hintEl && hintEl.value.trim() ? ('&fwHint=' + encodeURIComponent(hintEl.value.trim())) : '') +
+        (fleetOtaBaseUrl ? ('&baseUrl=' + encodeURIComponent(fleetOtaBaseUrl)) : '');
+      try {
+        const upRes = await fetch('/api/ota/upload' + q, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-OTA-Filename': encodeURIComponent(file.name)
+          },
+          body: file
+        });
+        const uj = await upRes.json().catch(() => ({}));
+        if (!upRes.ok) {
+          fleetOtaStatusColor = '#b91c1c';
+          fleetOtaStatusMsg = uj.error || 'خطا در آپلود OTA';
+        } else {
+          fleetOtaStatusColor = (uj.diag && uj.diag.ok === false) ? '#b45309' : '#15803d';
+          fleetOtaStatusMsg = 'فایل در کتابخانه ذخیره و برای ' + (uj.queuedCount || 0) + ' باکس صف شد' + (uj.skippedCount ? (' (' + uj.skippedCount + ' رد شد)') : '') + (uj.diag && uj.diag.fallbackUsed ? ' [لینک مستقیم ضد-308 انتخاب شد ✅]' : '') + (uj.url ? (' · ' + uj.url) : '');
+        }
+      } catch (err) {
+        fleetOtaStatusColor = '#b91c1c';
+        fleetOtaStatusMsg = 'خطای شبکه هنگام آپلود';
+      }
+      setTimeout(load, 600);
+      renderApp();
+      return;
+    }
+    const pushSelBtn = e.target.closest('button[data-fota-push-lib]');
+    const pushAllBtn = e.target.closest('button[data-fota-push-all]');
+    if (pushSelBtn || pushAllBtn) {
+      const libId = (pushSelBtn || pushAllBtn).getAttribute(pushSelBtn ? 'data-fota-push-lib' : 'data-fota-push-all');
+      const targetIds = Object.keys(fleetOtaSelected).filter(id => fleetOtaSelected[id]);
+      if (pushSelBtn && !targetIds.length) {
+        fleetOtaStatusColor = '#b91c1c';
+        fleetOtaStatusMsg = 'ابتدا حداقل یک باکس را انتخاب کنید یا دکمه «ارسال به همه» را بزنید.';
+        renderApp();
+        return;
+      }
+      const r = await fetch('/api/ota/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          libraryId: libId,
+          target: pushAllBtn ? 'ALL' : undefined,
+          deviceIds: pushAllBtn ? undefined : targetIds,
+          skipFreeCheck: fleetOtaSkipFree,
+          autoResend: fleetOtaAutoResend,
+          legacyPlain: fleetOtaLegacyPlain,
+          usePlainFwPath: fleetOtaPlainFw,
+          baseUrl: fleetOtaBaseUrl
+        })
+      });
+      const j = await r.json().catch(() => ({}));
+      fleetOtaStatusColor = r.ok ? ((j.diag && j.diag.ok === false) ? '#b45309' : '#15803d') : '#b91c1c';
+      fleetOtaStatusMsg = r.ok ? ('ارسال شد: ' + (j.queuedCount || 0) + ' باکس در صف' + (j.skippedCount ? (' · ' + j.skippedCount + ' رد شد') : '') + (j.diag && j.diag.fallbackUsed ? ' [ضد-308 ✅]' : '') + (j.url ? (' · ' + j.url) : '')) : (j.error || 'خطا در ارسال');
+      renderApp();
+      setTimeout(load, 500);
+      return;
+    }
+    const delLibBtn = e.target.closest('button[data-fota-del-lib]');
+    if (delLibBtn) {
+      const libId = delLibBtn.getAttribute('data-fota-del-lib');
+      await fetch('/api/ota/library/' + encodeURIComponent(libId), { method: 'DELETE', credentials: 'same-origin' });
+      fleetOtaStatusColor = '#475569';
+      fleetOtaStatusMsg = 'فایل از کتابخانه سرور حذف شد.';
+      setTimeout(load, 300);
+      return;
+    }
+  });
+}
+
 const tipEl = document.getElementById('chart-tip');
 document.getElementById('root').addEventListener('mousemove', function(e) {
   const slice = e.target.closest('.chart-slice');
@@ -6260,6 +7236,15 @@ export function buildCustomerAppHtml(): string {
       padding: 9px 10px; max-height: 135px; overflow-y: auto; direction: ltr; text-align: left; color: #a5f3fc;
       margin-top: 8px; white-space: pre-wrap; word-break: break-word;
     }
+    .ble-dash-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 10px 0; }
+    .ble-tile { background: rgba(9, 16, 29, 0.78); border: 1px solid var(--line); border-radius: 11px; padding: 8px 10px; }
+    .ble-tile-k { font-size: 10px; color: var(--muted); }
+    .ble-tile-v { font-size: 14px; font-weight: 800; margin-top: 2px; font-family: 'JetBrains Mono', monospace; direction: ltr; text-align: right; }
+    .ble-tile-s { font-size: 9.5px; color: var(--muted); margin-top: 1px; direction: ltr; text-align: right; font-family: 'JetBrains Mono', monospace; }
+    .ble-subbox { background: rgba(9, 16, 29, 0.55); border: 1px solid var(--line); border-radius: 11px; padding: 10px; margin-top: 9px; }
+    .ble-subbox-t { font-size: 11.5px; font-weight: 800; color: #e2e8f0; margin-bottom: 7px; }
+    .ble-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 7px; }
+    .ble-miner-row { background: #09101d; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-top: 5px; font-size: 11px; direction: ltr; text-align: left; font-family: 'JetBrains Mono', monospace; }
     .bnav-wrap {
       position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
       background: rgba(9, 16, 29, 0.96);
@@ -6616,7 +7601,7 @@ export function buildCustomerAppHtml(): string {
 
         <div class="card">
           <div class="card-hd">
-            <h2 class="h2">کنترل مستقیم با بلوتوث (BLE · بدون اینترنت)</h2>
+            <h2 class="h2">داشبورد کامل مدیریت با بلوتوث (BLE · بدون اینترنت)</h2>
             <span class="badge bg-mut mono" id="ble-cap-badge">...</span>
           </div>
 
@@ -6630,29 +7615,119 @@ export function buildCustomerAppHtml(): string {
             <b>دو راهکار فوری بدون نیاز به HTTPS:</b>
             <ol class="step-list">
               <li><b>مهم:</b> در تنظیمات عادی بلوتوث گوشی/لپ‌تاپ، نام <span class="code-inline">SilentSho-BLE-...</span> <b>نشان داده نمی‌شود</b> (سیستم‌عامل فقط هدفون و بلوتوث کلاسیک را نشان می‌دهد).</li>
-              <li>برنامه رایگان <b>nRF Connect</b> یا <b>Serial Bluetooth Terminal</b> (تب <b>Bluetooth LE</b>) را نصب کنید، اسکن بزنید و به <span class="code-inline">SilentSho-BLE-XXXXXX</span> متصل شوید و دستور <span class="code-inline">STATUS</span> یا <span class="code-inline">ON 123456</span> را روی سرویس <span class="code-inline">NUS RX</span> بفرستید.</li>
+              <li>برنامه رایگان <b>nRF Connect</b> یا <b>Serial Bluetooth Terminal</b> (تب <b>Bluetooth LE</b>) را نصب کنید، اسکن بزنید و به <span class="code-inline">SilentSho-BLE-XXXXXX</span> متصل شوید و دستورهای <span class="code-inline">DASH</span>، <span class="code-inline">MINERS</span> یا <span class="code-inline">ON 123456</span> را روی سرویس <span class="code-inline">NUS RX</span> بفرستید.</li>
             </ol>
           </div>
 
           <div id="ble-guide-always" class="notice" style="margin-bottom:10px;">
-            <b>شرط نمایش در بلوتوث:</b> فریمور باکس باید با گزینه <b>NimBLE</b> (نسخه <b>v9.10</b> یا جدیدتر) آپلود شده باشد. در <span class="code-inline">v9.10</span> خطای سرریز بسته تبلیغاتی ۳۱ بایتی (<span class="code-inline">adv+scanResp</span>) کاملاً رفع شده است.
+            <b>شرط نمایش و داشبورد کامل BLE:</b> فریمور باکس باید با گزینه <b>NimBLE</b> (نسخه <b>v9.11</b> یا جدیدتر) آپلود شده باشد. در <span class="code-inline">v9.11</span> تمام دستورهای زنده داشبورد (<span class="code-inline">DASH</span>، <span class="code-inline">MINERS</span>، <span class="code-inline">PHASE</span>، <span class="code-inline">PROT</span>، <span class="code-inline">CAL</span>، <span class="code-inline">WIFISCAN</span>، <span class="code-inline">WIFI</span>، <span class="code-inline">SETPIN</span>) فعال هستند.
           </div>
 
-          <label class="lbl" for="ble-pin-inp">پین بلوتوث باکس</label>
-          <input class="inp mono" id="ble-pin-inp" dir="ltr" value="123456" style="margin-bottom:8px;" />
           <div class="row" style="margin-bottom:8px;">
-            <button class="btn b-sky b-sm" type="button" id="ble-connect-btn">اتصال بلوتوث</button>
-            <button class="btn b-sec b-sm" type="button" id="ble-status-btn" disabled>دریافت وضعیت</button>
+            <div>
+              <label class="lbl" for="ble-pin-inp">پین بلوتوث باکس</label>
+              <input class="inp mono" id="ble-pin-inp" dir="ltr" value="123456" />
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:6px;">
+              <button class="btn b-sky b-sm" type="button" id="ble-connect-btn">اتصال بلوتوث</button>
+              <button class="btn b-sec b-sm" type="button" id="ble-disconnect-btn" disabled>قطع</button>
+            </div>
           </div>
+
           <div class="row" style="margin-bottom:6px;">
-            <button class="btn b-ok b-sm" type="button" id="ble-on-btn" disabled>روشن</button>
-            <button class="btn b-err b-sm" type="button" id="ble-off-btn" disabled>خاموش</button>
-            <button class="btn b-warn b-sm" type="button" id="ble-test-btn" disabled>تست ۶۰ث</button>
+            <button class="btn b-sec b-sm" type="button" id="ble-dash-btn" disabled>بروزرسانی داشبورد (DASH)</button>
+            <button class="btn b-sec b-sm" type="button" id="ble-status-btn" disabled>خلاصه (STATUS)</button>
+            <button class="btn b-sec b-sm" type="button" id="ble-miners-btn" disabled>ماینرها (MINERS)</button>
           </div>
-          <div class="row">
-            <button class="btn b-sec b-sm" type="button" id="ble-unlock-btn" disabled>باز کردن قفل</button>
-            <button class="btn b-sec b-sm" type="button" id="ble-reboot-btn" disabled>ریبوت باکس</button>
+
+          <!-- Live BLE Dashboard Tiles -->
+          <div id="ble-live-panel" class="ble-dash-grid">
+            <div class="ble-tile"><div class="ble-tile-k">کنتاکتور / رله</div><div class="ble-tile-v" id="bd-relay">-</div><div class="ble-tile-s" id="bd-fw">FW: -</div></div>
+            <div class="ble-tile"><div class="ble-tile-k">دمای باکس</div><div class="ble-tile-v" id="bd-temp">-</div><div class="ble-tile-s" id="bd-lock">LOCK: -</div></div>
+            <div class="ble-tile"><div class="ble-tile-k">ولتاژ L1</div><div class="ble-tile-v" id="bd-v1">-</div><div class="ble-tile-s" id="bd-s1">rms:- sc:-</div></div>
+            <div class="ble-tile"><div class="ble-tile-k">ولتاژ L2 / L3</div><div class="ble-tile-v" id="bd-v23">-</div><div class="ble-tile-s" id="bd-ph">Phases: -</div></div>
+            <div class="ble-tile"><div class="ble-tile-k">وای‌فای / آی‌پی</div><div class="ble-tile-v" id="bd-ip" style="font-size:12px;">-</div><div class="ble-tile-s" id="bd-rssi">RSSI: -</div></div>
+            <div class="ble-tile"><div class="ble-tile-k">سرور / ماینرها</div><div class="ble-tile-v" id="bd-mqtt" style="font-size:12px;">-</div><div class="ble-tile-s" id="bd-up">UP: -</div></div>
           </div>
+
+          <!-- Direct BLE Controls -->
+          <div class="ble-subbox">
+            <div class="ble-subbox-t">فرمان‌های مستقیم رله و سیستم (با پین)</div>
+            <div class="row" style="margin-bottom:6px;">
+              <button class="btn b-ok b-sm" type="button" id="ble-on-btn" disabled>روشن</button>
+              <button class="btn b-err b-sm" type="button" id="ble-off-btn" disabled>خاموش</button>
+              <button class="btn b-warn b-sm" type="button" id="ble-test-btn" disabled>تست ۶۰ث</button>
+            </div>
+            <div class="row">
+              <button class="btn b-sec b-sm" type="button" id="ble-unlock-btn" disabled>باز کردن قفل</button>
+              <button class="btn b-sec b-sm" type="button" id="ble-scan-btn" disabled>اسکن ماینر</button>
+              <button class="btn b-sec b-sm" type="button" id="ble-reboot-btn" disabled>ریبوت باکس</button>
+            </div>
+          </div>
+
+          <!-- Phase & Protection over BLE -->
+          <div class="ble-subbox">
+            <div class="ble-subbox-t">تغییر فاز و حفاظت دما/ولتاژ (از طریق بلوتوث)</div>
+            <div class="row" style="margin-bottom:8px;">
+              <button class="btn b-sec b-sm" type="button" data-ble-phase="1" disabled>۱ فاز</button>
+              <button class="btn b-sec b-sm" type="button" data-ble-phase="2" disabled>۲ فاز</button>
+              <button class="btn b-sec b-sm" type="button" data-ble-phase="3" disabled>۳ فاز</button>
+            </div>
+            <div class="ble-form-grid">
+              <div><label class="lbl" for="bp-tprot">حفاظت دما</label><select class="inp" id="bp-tprot"><option value="1">فعال</option><option value="0">غیرفعال</option></select></div>
+              <div><label class="lbl" for="bp-tlim">حد قطع دما (°C)</label><input class="inp mono" id="bp-tlim" type="number" step="0.5" dir="ltr" value="70" /></div>
+              <div><label class="lbl" for="bp-toff">آفست دما</label><input class="inp mono" id="bp-toff" type="number" step="0.5" dir="ltr" value="0" /></div>
+              <div><label class="lbl" for="bp-vprot">حفاظت ولتاژ</label><select class="inp" id="bp-vprot"><option value="1">فعال</option><option value="0">غیرفعال</option></select></div>
+              <div><label class="lbl" for="bp-vmin">حداقل ولتاژ (V)</label><input class="inp mono" id="bp-vmin" type="number" dir="ltr" value="185" /></div>
+              <div><label class="lbl" for="bp-vmax">حداکثر ولتاژ (V)</label><input class="inp mono" id="bp-vmax" type="number" dir="ltr" value="250" /></div>
+              <div><label class="lbl" for="bp-vrest">پایداری وصل (ث)</label><input class="inp mono" id="bp-vrest" type="number" dir="ltr" value="15" /></div>
+              <div><label class="lbl" for="bp-pdel">تأخیر شروع (ث)</label><input class="inp mono" id="bp-pdel" type="number" dir="ltr" value="5" /></div>
+            </div>
+            <button class="btn b-sky b-sm" type="button" id="ble-prot-save-btn" disabled>ذخیره حفاظت با بلوتوث (PROT)</button>
+          </div>
+
+          <!-- Calibration over BLE -->
+          <div class="ble-subbox">
+            <div class="ble-subbox-t">کالیبراسیون نرم‌افزاری ولتاژ با بلوتوث</div>
+            <div class="ble-form-grid">
+              <div>
+                <label class="lbl" for="bc-phase">فاز هدف</label>
+                <select class="inp" id="bc-phase"><option value="0">همه فازها</option><option value="1">L1</option><option value="2">L2</option><option value="3">L3</option></select>
+              </div>
+              <div>
+                <label class="lbl" for="bc-volt">ولتاژ مولتی‌متر (V)</label>
+                <input class="inp mono" id="bc-volt" type="number" step="0.1" dir="ltr" placeholder="220.5" />
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn b-ok b-sm" type="button" id="ble-cal-btn" disabled>اعمال کالیبراسیون</button>
+              <button class="btn b-sec b-sm" type="button" id="ble-calreset-btn" disabled>بازگشت به پیش‌فرض</button>
+            </div>
+          </div>
+
+          <!-- Miners list over BLE -->
+          <div class="ble-subbox">
+            <div class="ble-subbox-t">لیست ماینرها از طریق بلوتوث</div>
+            <div id="ble-miners-list" style="font-size:11px;color:var(--muted);">برای دریافت لیست ماینرها بدون اینترنت، روی «ماینرها (MINERS)» بزنید.</div>
+          </div>
+
+          <!-- Wi-Fi & PIN over BLE -->
+          <div class="ble-subbox">
+            <div class="ble-subbox-t">تنظیم وای‌فای مودم و تغییر پین بلوتوث</div>
+            <div class="ble-form-grid">
+              <div><label class="lbl" for="bw-ssid">نام وای‌فای (SSID)</label><input class="inp mono" id="bw-ssid" dir="ltr" placeholder="MyModem" /></div>
+              <div><label class="lbl" for="bw-pass">رمز وای‌فای</label><input class="inp mono" id="bw-pass" dir="ltr" placeholder="password" /></div>
+            </div>
+            <div class="row" style="margin-bottom:8px;">
+              <button class="btn b-sky b-sm" type="button" id="ble-wifi-btn" disabled>ذخیره و اتصال وای‌فای</button>
+              <button class="btn b-sec b-sm" type="button" id="ble-wifiscan-btn" disabled>اسکن وای‌فای</button>
+            </div>
+            <div class="row">
+              <input class="inp mono" id="bw-newpin" dir="ltr" placeholder="پین جدید (۴ تا ۱۲ حرف)" />
+              <button class="btn b-sec b-sm" type="button" id="ble-setpin-btn" disabled>تغییر پین</button>
+            </div>
+          </div>
+
           <div class="ble-log" id="ble-log">آماده بررسی وضعیت بلوتوث...</div>
         </div>
 
@@ -7206,7 +8281,7 @@ export function buildCustomerAppHtml(): string {
     document.getElementById('acc-info').innerHTML =
       'کاربر: <b class="mono" dir="ltr">' + esc((stateData.user && stateData.user.username) || '-') + '</b><br/>' +
       'باکس فعال: <b class="mono" dir="ltr">' + esc(activeDev) + '</b><br/>' +
-      'نسخه سرور: <b class="mono" dir="ltr">v9.10</b> · نسخه فریمور باکس: <b class="mono" dir="ltr">v' + esc(d.fwVer || '-') + '</b>';
+      'نسخه سرور: <b class="mono" dir="ltr">v9.13</b> · نسخه فریمور باکس: <b class="mono" dir="ltr">v' + esc(d.fwVer || '-') + '</b>';
   }
 
   // Event bindings
@@ -7458,17 +8533,19 @@ export function buildCustomerAppHtml(): string {
     }
   });
 
-  // Web Bluetooth (properly separating iOS Safari vs HTTP non-HTTPS vs HTTPS Android Chrome)
+  // Full Web Bluetooth Dashboard (properly separating iOS Safari vs HTTP non-HTTPS vs HTTPS Android Chrome)
   const BLE_SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   const BLE_RX  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
   const BLE_TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
   let bleRxChar = null;
   let bleDevice = null;
+  let bleRxLineBuf = '';
+  const bleTextDecoder = new TextDecoder();
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const hasWebBle = !!(navigator && navigator.bluetooth);
   const bleLog = txt => {
     const el = document.getElementById('ble-log');
-    if (el) { el.textContent = (el.textContent + '\\n' + txt).slice(-1400); el.scrollTop = el.scrollHeight; }
+    if (el) { el.textContent = (el.textContent + '\\n' + txt).slice(-2200); el.scrollTop = el.scrollHeight; }
   };
   document.getElementById('cur-origin-txt').textContent = location.origin;
   const bleCapBadge = document.getElementById('ble-cap-badge');
@@ -7490,15 +8567,83 @@ export function buildCustomerAppHtml(): string {
     bleLog('Web Bluetooth ready! Tap Connect to scan SilentSho-BLE-...');
   }
   const setBleBtns = on => {
-    ['ble-status-btn','ble-on-btn','ble-off-btn','ble-test-btn','ble-unlock-btn','ble-reboot-btn'].forEach(id => {
-      document.getElementById(id).disabled = !on;
+    [
+      'ble-disconnect-btn','ble-dash-btn','ble-status-btn','ble-miners-btn',
+      'ble-on-btn','ble-off-btn','ble-test-btn','ble-unlock-btn','ble-scan-btn','ble-reboot-btn',
+      'ble-prot-save-btn','ble-cal-btn','ble-calreset-btn','ble-wifi-btn','ble-wifiscan-btn','ble-setpin-btn'
+    ].forEach(id => {
+      const b = document.getElementById(id);
+      if (b) b.disabled = !on;
     });
+    document.querySelectorAll('[data-ble-phase]').forEach(b => { b.disabled = !on; });
+  };
+  const renderBleDash = d => {
+    const rEl = document.getElementById('bd-relay');
+    rEl.textContent = d.relay ? 'ON' : 'OFF';
+    rEl.style.color = d.relay ? '#34d399' : '#fb7185';
+    document.getElementById('bd-fw').textContent = 'ID: ' + (d.id || '-') + ' · v' + (d.fw || '-');
+    document.getElementById('bd-temp').textContent = d.sOk ? (d.t + ' °C') : 'ERR';
+    document.getElementById('bd-lock').textContent = d.tLock ? 'THERMAL' : (d.vLock ? ('VOLT:' + (d.vRsn || 'ERR')) : (d.bench ? 'TEST60' : (d.otaHold ? 'OTA_HOLD' : 'NORMAL')));
+    document.getElementById('bd-v1').textContent = (d.v1 ?? '-') + ' V';
+    document.getElementById('bd-s1').textContent = 'rms:' + (d.rms1 ?? '-') + ' sc:' + (d.sc1 ?? '-');
+    document.getElementById('bd-v23').textContent = (d.v2 ?? '-') + ' / ' + (d.v3 ?? '-') + ' V';
+    document.getElementById('bd-ph').textContent = 'Phases: ' + (d.ph ?? '-') + (d.vRem ? (' · wait:' + d.vRem + 's') : '');
+    document.getElementById('bd-ip').textContent = d.ip || 'NO WIFI';
+    document.getElementById('bd-rssi').textContent = (d.ssid || '-') + ' (' + (d.rssi ?? '-') + ' dBm)';
+    document.getElementById('bd-mqtt').textContent = (d.mqtt ? 'MQTT UP' : 'MQTT DOWN') + ' · ' + (d.miners ?? 0) + 'M';
+    document.getElementById('bd-up').textContent = 'UP: ' + (d.up ?? 0) + 's';
+    if (d.tProt !== undefined) document.getElementById('bp-tprot').value = d.tProt ? '1' : '0';
+    if (d.tLim !== undefined) document.getElementById('bp-tlim').value = d.tLim;
+    if (d.tOff !== undefined) document.getElementById('bp-toff').value = d.tOff;
+    if (d.vProt !== undefined) document.getElementById('bp-vprot').value = d.vProt ? '1' : '0';
+    if (d.vMin !== undefined) document.getElementById('bp-vmin').value = d.vMin;
+    if (d.vMax !== undefined) document.getElementById('bp-vmax').value = d.vMax;
+    if (d.vRest !== undefined) document.getElementById('bp-vrest').value = d.vRest;
+    if (d.pDel !== undefined) document.getElementById('bp-pdel').value = d.pDel;
+  };
+  const renderBleMiners = list => {
+    const box = document.getElementById('ble-miners-list');
+    if (!Array.isArray(list) || !list.length) {
+      box.textContent = 'هیچ ماینری روی شبکه محلی باکس یافت نشد (دکمه اسکن ماینر را بزنید).';
+      return;
+    }
+    box.innerHTML = list.map(m =>
+      '<div class="ble-miner-row">' +
+        '<b>' + esc(m.ip || '-') + '</b> · ' + esc(m.model || 'ASIC') +
+        '<br/>TH: ' + esc(m.th ?? 0) + ' | W: ' + esc(m.w ?? 0) + ' | T: ' + esc(m.t ?? 0) + 'C' +
+        (m.err ? (' | <span style="color:#fb7185;">ERR:' + esc(m.err) + '</span>') : '') +
+      '</div>'
+    ).join('');
+  };
+  const handleBleLine = rawLine => {
+    const line = String(rawLine || '').trim();
+    if (!line) return;
+    if (line.charAt(0) === '{') {
+      try {
+        const obj = JSON.parse(line);
+        if (obj && obj.id !== undefined && obj.v1 !== undefined) {
+          renderBleDash(obj);
+          bleLog('< [DASH JSON updated]');
+          return;
+        }
+        if (obj && Array.isArray(obj.miners)) {
+          renderBleMiners(obj.miners);
+          bleLog('< [MINERS JSON: ' + obj.miners.length + ']');
+          return;
+        }
+        if (obj && Array.isArray(obj.wifiScan)) {
+          bleLog('< WiFi Scan: ' + obj.wifiScan.map(w => w.ssid + '(' + w.rssi + ')').join(', '));
+          return;
+        }
+      } catch (e) {}
+    }
+    bleLog('< ' + line);
   };
   const bleSend = async cmd => {
     if (!bleRxChar) return;
     try {
       await bleRxChar.writeValue(new TextEncoder().encode(cmd + '\\n'));
-      bleLog('> ' + cmd.replace(/\\s+\\S+$/, ' ****'));
+      bleLog('> ' + cmd.replace(/^(ON|OFF|TEST60|UNLOCK|SCAN|REBOOT|PHASE|PROT|CAL|CALRESET|WIFI|SETPIN)\\s+\\S+/, '$1 ****'));
     } catch (e) { bleLog('ERR write: ' + e.message); }
   };
   document.getElementById('ble-connect-btn').addEventListener('click', async () => {
@@ -7508,29 +8653,85 @@ export function buildCustomerAppHtml(): string {
         filters: [{ services: [BLE_SVC] }],
         optionalServices: [BLE_SVC]
       });
-      bleDevice.addEventListener('gattserverdisconnected', () => { bleRxChar = null; setBleBtns(false); bleLog('Disconnected.'); });
+      bleDevice.addEventListener('gattserverdisconnected', () => { bleRxChar = null; bleRxLineBuf = ''; setBleBtns(false); bleCapBadge.textContent = 'DISCONNECTED'; bleCapBadge.className = 'badge bg-warn mono'; bleLog('Disconnected.'); });
       const srv = await bleDevice.gatt.connect();
       const svc = await srv.getPrimaryService(BLE_SVC);
       bleRxChar = await svc.getCharacteristic(BLE_RX);
       const tx = await svc.getCharacteristic(BLE_TX);
       await tx.startNotifications();
       tx.addEventListener('characteristicvaluechanged', ev => {
-        bleLog('< ' + new TextDecoder().decode(ev.target.value).trim());
+        bleRxLineBuf += bleTextDecoder.decode(ev.target.value, { stream: true });
+        let nlIdx;
+        while ((nlIdx = bleRxLineBuf.indexOf('\\n')) >= 0) {
+          const line = bleRxLineBuf.slice(0, nlIdx);
+          bleRxLineBuf = bleRxLineBuf.slice(nlIdx + 1);
+          handleBleLine(line);
+        }
+        if (bleRxLineBuf.length > 4096) bleRxLineBuf = bleRxLineBuf.slice(-512);
       });
       setBleBtns(true);
+      bleCapBadge.textContent = 'CONNECTED';
+      bleCapBadge.className = 'badge bg-ok mono';
       bleLog('Connected to ' + (bleDevice.name || 'SilentSho BLE'));
-      bleSend('STATUS');
+      bleSend('DASH');
     } catch (e) {
       bleLog('ERR: ' + e.message);
     }
   });
+  document.getElementById('ble-disconnect-btn').addEventListener('click', () => {
+    try { if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) bleDevice.gatt.disconnect(); } catch (e) {}
+  });
   const blePin = () => (document.getElementById('ble-pin-inp').value || '').trim();
+  document.getElementById('ble-dash-btn').addEventListener('click', () => bleSend('DASH'));
   document.getElementById('ble-status-btn').addEventListener('click', () => bleSend('STATUS'));
+  document.getElementById('ble-miners-btn').addEventListener('click', () => bleSend('MINERS'));
   document.getElementById('ble-on-btn').addEventListener('click', () => bleSend('ON ' + blePin()));
   document.getElementById('ble-off-btn').addEventListener('click', () => bleSend('OFF ' + blePin()));
   document.getElementById('ble-test-btn').addEventListener('click', () => bleSend('TEST60 ' + blePin()));
   document.getElementById('ble-unlock-btn').addEventListener('click', () => bleSend('UNLOCK ' + blePin()));
+  document.getElementById('ble-scan-btn').addEventListener('click', () => bleSend('SCAN ' + blePin()));
   document.getElementById('ble-reboot-btn').addEventListener('click', () => bleSend('REBOOT ' + blePin()));
+  document.querySelectorAll('[data-ble-phase]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      bleSend('PHASE ' + blePin() + ' ' + btn.getAttribute('data-ble-phase'));
+      setTimeout(() => bleSend('DASH'), 500);
+    });
+  });
+  document.getElementById('ble-prot-save-btn').addEventListener('click', () => {
+    const cmd = 'PROT ' + blePin() + ' ' +
+      document.getElementById('bp-tprot').value + ' ' +
+      document.getElementById('bp-tlim').value + ' ' +
+      document.getElementById('bp-toff').value + ' ' +
+      document.getElementById('bp-vprot').value + ' ' +
+      document.getElementById('bp-vmin').value + ' ' +
+      document.getElementById('bp-vmax').value + ' ' +
+      document.getElementById('bp-vrest').value + ' ' +
+      document.getElementById('bp-pdel').value;
+    bleSend(cmd);
+    setTimeout(() => bleSend('DASH'), 500);
+  });
+  document.getElementById('ble-cal-btn').addEventListener('click', () => {
+    const v = Number(document.getElementById('bc-volt').value || 0);
+    if (!Number.isFinite(v) || v < 100 || v > 280) { showToast('ولتاژ دقیق مولتی‌متر باید بین ۱۰۰ تا ۲۸۰ ولت باشد.', 'err'); return; }
+    bleSend('CAL ' + blePin() + ' ' + document.getElementById('bc-phase').value + ' ' + v);
+    setTimeout(() => bleSend('DASH'), 500);
+  });
+  document.getElementById('ble-calreset-btn').addEventListener('click', () => {
+    bleSend('CALRESET ' + blePin());
+    setTimeout(() => bleSend('DASH'), 500);
+  });
+  document.getElementById('ble-wifi-btn').addEventListener('click', () => {
+    const ws = (document.getElementById('bw-ssid').value || '').trim();
+    const wp = (document.getElementById('bw-pass').value || '');
+    if (!ws) { showToast('نام وای‌فای (SSID) را وارد کنید.', 'err'); return; }
+    bleSend('WIFI ' + blePin() + ' ' + ws + ' ' + wp);
+  });
+  document.getElementById('ble-wifiscan-btn').addEventListener('click', () => bleSend('WIFISCAN'));
+  document.getElementById('ble-setpin-btn').addEventListener('click', () => {
+    const np = (document.getElementById('bw-newpin').value || '').trim();
+    if (np.length < 4 || np.length > 12) { showToast('پین جدید باید ۴ تا ۱۲ حرف/عدد باشد.', 'err'); return; }
+    bleSend('SETPIN ' + blePin() + ' ' + np);
+  });
 
   // Auth & polling
   document.getElementById('app-login-form').addEventListener('submit', async e => {
@@ -7604,7 +8805,7 @@ export function generateDashboardUpdateScript(cfg: ServerSetupConfig): string {
   const webPort = cfg.webPort || 3000;
   const fallbackUser = (cfg.mqttUser || 'silentsho_admin').trim().replace(/[^a-zA-Z0-9_-]/g, '');
   const fallbackPass = (cfg.mqttPass || '').trim().replace(/['"\\$`]/g, '');
-  const serverJs = buildServerJsCode(webPort, mqttPort);
+  const serverJs = buildServerJsCode(webPort, mqttPort, ip);
   const indexHtml = buildDashboardHtml();
   const appHtml = buildCustomerAppHtml();
 
@@ -7612,7 +8813,7 @@ export function generateDashboardUpdateScript(cfg: ServerSetupConfig): string {
 #!/usr/bin/env bash
 set -e
 
-mkdir -p /opt/silentsho-server/public /opt/silentsho-server/firmware_archive
+mkdir -p /opt/silentsho-server/public /opt/silentsho-server/firmware_archive /opt/silentsho-server/ota_bins
 cd /opt/silentsho-server
 
 # حفظ خودکار نام کاربری و رمز قبلی MQTT سرور (اگر از قبل نصب شده باشد)
@@ -7651,7 +8852,7 @@ pm2 save
 
 echo ""
 echo "=================================================="
-echo "  پنل جامع و اپ موبایل PWA مشتری v9.10 (اندروید و آیفون) نصب شد!"
+echo "  پنل جامع، اسکنر سریع موازی ماینرها، آپدیت دائمی OTA ناوگان ضد-308 و اپ PWA مشتری v9.13 نصب شد!"
 echo "  آدرس ورود به پنل وب: http://${ip}:${webPort}"
 echo "  آدرس اپلیکیشن موبایل مشتری (PWA): http://${ip}:${webPort}/app"
 echo "  پورت تونل مستقیم ماینر: 1884/tcp"
@@ -7669,7 +8870,7 @@ export function generateServerInstallerScript(cfg: ServerSetupConfig): string {
   const webPort = cfg.webPort || 3000;
   const user = (cfg.mqttUser || 'silentsho_admin').trim().replace(/[^a-zA-Z0-9_-]/g, '');
   const pass = (cfg.mqttPass || '').trim().replace(/['"\\$`]/g, '');
-  const serverJs = buildServerJsCode(webPort, mqttPort);
+  const serverJs = buildServerJsCode(webPort, mqttPort, ip);
   const indexHtml = buildDashboardHtml();
   const appHtml = buildCustomerAppHtml();
 
@@ -7678,7 +8879,7 @@ export function generateServerInstallerScript(cfg: ServerSetupConfig): string {
 set -e
 
 echo "=================================================="
-echo "  نصب خودکار سرور تجاری چندکاربره SilentSho Pro v9.10 + PWA (/app) + Tunnel 1884"
+echo "  نصب خودکار سرور تجاری چندکاربره SilentSho Pro v9.13 + PWA (/app) + Universal OTA + Tunnel 1884"
 echo "  Ubuntu 22.04 LTS | Server IP: ${ip}"
 echo "=================================================="
 
@@ -7693,11 +8894,32 @@ ufw allow ${webPort}/tcp
 ufw allow 1884/tcp
 ufw --force enable
 
-# ۲) تنظیم رمز عبور و کانفیگ بروکر MQTT (Mosquitto)
-touch /etc/mosquitto/passwd
-mosquitto_passwd -b /etc/mosquitto/passwd "${user}" "${pass}"
-chown root:mosquitto /etc/mosquitto/passwd || true
-chmod 640 /etc/mosquitto/passwd
+# ۲) حفظ ثابت نام کاربری و رمز عبور MQTT سرور (اگر creds.json از قبل وجود دارد هرگز تغییر نمی‌کند!)
+mkdir -p /opt/silentsho-server/public /opt/silentsho-server/firmware_archive /opt/silentsho-server/ota_bins
+USE_USER="${user}"
+USE_PASS="${pass}"
+CREDS_EXISTED=0
+if [ -f /opt/silentsho-server/creds.json ]; then
+  U1=$(node -e "try{const c=JSON.parse(require('fs').readFileSync('/opt/silentsho-server/creds.json','utf8'));if(c.user)process.stdout.write(c.user)}catch{}" 2>/dev/null || true)
+  P1=$(node -e "try{const c=JSON.parse(require('fs').readFileSync('/opt/silentsho-server/creds.json','utf8'));if(c.pass)process.stdout.write(c.pass)}catch{}" 2>/dev/null || true)
+  if [ -n "$U1" ] && [ -n "$P1" ]; then
+    USE_USER="$U1"
+    USE_PASS="$P1"
+    CREDS_EXISTED=1
+    echo ">>> Preserving existing fixed MQTT credentials from /opt/silentsho-server/creds.json (user: $USE_USER)"
+  fi
+fi
+
+if [ "$CREDS_EXISTED" -eq 0 ]; then
+  if [ -z "$USE_PASS" ]; then
+    echo "ERROR: No existing /opt/silentsho-server/creds.json found and MQTT password is empty! Unlock and paste your fixed MQTT password in the app first." >&2
+    exit 1
+  fi
+  touch /etc/mosquitto/passwd
+  mosquitto_passwd -b /etc/mosquitto/passwd "$USE_USER" "$USE_PASS"
+  chown root:mosquitto /etc/mosquitto/passwd || true
+  chmod 640 /etc/mosquitto/passwd
+fi
 
 cat << 'MOSQ_CONF' > /etc/mosquitto/conf.d/silentsho.conf
 listener ${mqttPort} 0.0.0.0
@@ -7717,13 +8939,12 @@ fi
 npm install -g pm2
 
 # ۴) ساخت اپلیکیشن سرور مرکزی و داشبورد چندکاربره
-mkdir -p /opt/silentsho-server/public /opt/silentsho-server/firmware_archive
 cd /opt/silentsho-server
 
 cat << 'PKG_EOF' > package.json
 {
   "name": "silentsho-pro-server",
-  "version": "9.10.0",
+  "version": "9.13.0",
   "private": true,
   "dependencies": {
     "express": "^4.21.2",
@@ -7734,7 +8955,9 @@ PKG_EOF
 
 npm install --omit=dev
 
-node -e "require('fs').writeFileSync('/opt/silentsho-server/creds.json', JSON.stringify({user: process.argv[1], pass: process.argv[2]}, null, 2))" "${user}" "${pass}"
+if [ "$CREDS_EXISTED" -eq 0 ]; then
+  node -e "require('fs').writeFileSync('/opt/silentsho-server/creds.json', JSON.stringify({user: process.argv[1], pass: process.argv[2]}, null, 2))" "$USE_USER" "$USE_PASS"
+fi
 
 cat << 'SRV_EOF' > server.js
 ${serverJs}
@@ -7759,8 +8982,8 @@ echo "  نصب با موفقیت کامل شد!"
 echo "  آدرس ورود به پنل وب: http://${ip}:${webPort}"
 echo "  آدرس اپ موبایل مشتری (PWA اندروید و آیفون): http://${ip}:${webPort}/app"
 echo "  نام کاربری مدیر کل (شما): admin"
-echo "  رمز عبور مدیر کل و MQTT:   ${pass}"
-echo "  نام کاربری MQTT بردها:     ${user}"
+echo "  رمز عبور مدیر کل و MQTT:   $USE_PASS"
+echo "  نام کاربری MQTT بردها:     $USE_USER"
 echo "  ورود مشتریان -> نام کاربری: کد یکتای باکس | رمز پیش‌فرض: silentsho"
 echo "=================================================="
 INSTALL_EOF

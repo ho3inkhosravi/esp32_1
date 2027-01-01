@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BleStackMode, FirmwareConfig, generateEsp32Firmware } from '../utils/firmwareGenerator';
 import { PhaseMode, VoltageSenseMode, getPhaseLabel } from '../utils/wiringModel';
-import { Check, Copy, Cpu, Download, Network, RefreshCw, Shield, Terminal } from 'lucide-react';
+import { Check, Copy, Cpu, Download, Lock, Network, Shield, Terminal, Unlock } from 'lucide-react';
 
 interface FirmwarePanelProps {
   serverIp: string;
@@ -9,10 +9,8 @@ interface FirmwarePanelProps {
   mqttPort: number;
   onChangeMqttPort: (val: number) => void;
   mqttUser: string;
-  onChangeMqttUser: (val: string) => void;
   mqttPass: string;
   onChangeMqttPass: (val: string) => void;
-  onRegenerateMqttPass: () => void;
   phaseMode: PhaseMode;
   voltageSenseMode: VoltageSenseMode;
 }
@@ -23,13 +21,12 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
   mqttPort,
   onChangeMqttPort,
   mqttUser,
-  onChangeMqttUser,
   mqttPass,
   onChangeMqttPass,
-  onRegenerateMqttPass,
   phaseMode,
   voltageSenseMode,
 }) => {
+  const [mqttPassUnlocked, setMqttPassUnlocked] = useState(false);
   const [deviceId, setDeviceId] = useState('AUTO');
   const [bleMode, setBleMode] = useState<BleStackMode>('off');
   const [blePin, setBlePin] = useState('123456');
@@ -109,7 +106,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
           <div className="flex items-center gap-2">
             <Cpu className="w-5 h-5 text-sky-700" />
             <h1 className="text-xl font-bold text-slate-900">
-              کد واحد ESP32 تجاری (<span className="inline-block font-mono text-lg" dir="ltr">v9.10</span> — اصلاح تبلیغ بلوتوث <span className="inline-block font-mono text-lg" dir="ltr">NimBLE</span> + ریموت <span className="inline-block font-mono text-lg" dir="ltr">RF 433MHz</span> + تونل <span className="inline-block font-mono text-lg" dir="ltr">TCP 1884</span>)
+              کد واحد ESP32 تجاری (<span className="inline-block font-mono text-lg" dir="ltr">v9.13</span> — اسکنر موازی سریع ماینرها + OTA ضد <span className="inline-block font-mono text-lg" dir="ltr">308/HTTPS</span> + بلوتوث <span className="inline-block font-mono text-lg" dir="ltr">NimBLE</span> + ریموت <span className="inline-block font-mono text-lg" dir="ltr">RF 433MHz</span>)
             </h1>
           </div>
           <p className="text-sm text-slate-600 mt-1 leading-7">
@@ -189,41 +186,50 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
 
           <div>
             <label htmlFor="fw-mqtt-user" className="block text-xs font-semibold text-slate-700 mb-1">
-              نام کاربری MQTT
+              نام کاربری MQTT (ثابت و قفل‌شده)
             </label>
-            <input
-              id="fw-mqtt-user"
-              type="text"
-              dir="ltr"
-              value={mqttUser}
-              onChange={(e) => onChangeMqttUser(e.target.value)}
-              className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
-            />
+            <div className="flex items-center gap-1.5 w-full px-3 py-2 text-xs font-mono bg-slate-100 border border-slate-300 rounded-lg text-slate-700" dir="ltr">
+              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span id="fw-mqtt-user" className="font-semibold select-all">{mqttUser}</span>
+            </div>
           </div>
 
           <div>
             <label htmlFor="fw-mqtt-pass" className="block text-xs font-semibold text-slate-700 mb-1">
-              رمز عبور MQTT (تطبیق با creds.json)
+              رمز عبور ثابت MQTT (مطابق creds.json)
             </label>
             <div className="flex gap-1">
               <input
                 id="fw-mqtt-pass"
-                type="text"
+                type={mqttPassUnlocked ? 'text' : 'password'}
                 dir="ltr"
+                readOnly={!mqttPassUnlocked}
                 value={mqttPass}
+                placeholder="رمز creds.json سرور را اینجا بچسبانید"
                 onChange={(e) => onChangeMqttPass(e.target.value)}
-                className="w-full px-2.5 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
+                className={`w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg ${
+                  mqttPassUnlocked ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-600'
+                }`}
               />
               <button
                 type="button"
-                onClick={onRegenerateMqttPass}
-                className="px-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer"
-                title="ساخت رمز تصادفی قوی"
-                aria-label="ساخت رمز تصادفی قوی"
+                onClick={() => setMqttPassUnlocked((prev) => !prev)}
+                className={`px-2.5 border rounded-lg cursor-pointer transition-colors ${
+                  mqttPassUnlocked
+                    ? 'bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+                }`}
+                title={mqttPassUnlocked ? 'قفل کردن مجدد رمز MQTT' : 'باز کردن یک‌باره برای چسباندن رمز فعلی VPS'}
+                aria-label={mqttPassUnlocked ? 'قفل کردن رمز MQTT' : 'باز کردن قفل رمز MQTT'}
               >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-700" />
+                {mqttPassUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               </button>
             </div>
+            {!mqttPass && (
+              <p className="text-[10px] text-rose-700 font-semibold mt-1 leading-4">
+                روی این مرورگر هنوز رمز ثبت نشده؛ یک‌بار قفل بالا را باز کنید و رمز <code className="font-mono" dir="ltr">creds.json</code> سرور را وارد کنید.
+              </p>
+            )}
           </div>
 
           <div>
@@ -289,7 +295,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
               <option value="bluedroid">بلوتوث سنگین Bluedroid (~2.01 MB · فقط روی Huge APP 3MB بدون OTA)</option>
             </select>
             <p className="text-[11px] text-slate-700 leading-5">
-              دلیل خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">2010303 / 1966080 (102%)</code> سنگینی Bluedroid بود. در <strong className="font-mono" dir="ltr">v9.10</strong> سرریز بسته تبلیغاتی ۳۱ بایتی بلوتوث (<code className="font-mono bg-white px-1 rounded" dir="ltr">advData + scanResp</code>) هم در NimBLE و هم در Bluedroid برطرف شد. <strong>نکته بسیار مهم:</strong> نام <code className="font-mono bg-white px-1 rounded" dir="ltr">SilentSho-BLE-XXXXXX</code> در تنظیمات عادی بلوتوث گوشی یا لپ‌تاپ دیده <strong>نمی‌شود</strong>؛ برای اتصال مستقیم از اپ <strong>nRF Connect</strong> یا <strong>Serial Bluetooth Terminal (تب Bluetooth LE)</strong> یا مرورگر Chrome روی <strong>HTTPS</strong> استفاده کنید.
+              دلیل خطای <code className="font-mono bg-white px-1 rounded" dir="ltr">2010303 / 1966080 (102%)</code> سنگینی Bluedroid بود. در <strong className="font-mono" dir="ltr">v9.13</strong> اسکنر موازی غیرمسدودکننده ماینرها (پشتیبانی از IP/سابنت دستی و رفرش سریع بدون قطع در نوسان MQTT)، OTA ضد ریدایرکت (<code className="font-mono bg-white px-1 rounded" dir="ltr">308/HTTPS</code>) و دستورهای کامل داشبورد بلوتوث (<code className="font-mono bg-white px-1 rounded" dir="ltr">DASH</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">MINERS</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">PHASE</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">PROT</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">CAL</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">CALRESET</code>، <code className="font-mono bg-white px-1 rounded" dir="ltr">WIFISCAN</code>) فعال هستند.
             </p>
             <div className="flex items-center gap-2">
               <label htmlFor="fw-ble-pin" className="text-[11px] font-semibold text-slate-700 shrink-0">
@@ -419,7 +425,7 @@ export const FirmwarePanel: React.FC<FirmwarePanelProps> = ({
       {/* Code Preview Box */}
       <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs text-slate-300">
-          <span className="font-mono" dir="ltr">SilentSho_Pro_ESP32.ino (v9.10 · BLE: {bleMode.toUpperCase()} · RF 433MHz · Universal Auto-ID · OTA Hold)</span>
+          <span className="font-mono" dir="ltr">SilentSho_Pro_ESP32.ino (v9.13 · Parallel Miner Scan · 308/HTTPS OTA · BLE: {bleMode.toUpperCase()} · RF 433MHz)</span>
           <span>C++ · Arduino ESP32 Dual-Core</span>
         </div>
         <pre

@@ -5,7 +5,7 @@ import {
   PowerFeedMode,
   VoltageSenseMode,
 } from './utils/wiringModel';
-import { generateRandomMqttPassword } from './utils/serverSetupGenerator';
+import { FIXED_MQTT_USER } from './utils/serverSetupGenerator';
 import { WiringSchematic } from './components/WiringSchematic';
 import { AssemblyChecklist } from './components/AssemblyChecklist';
 import { PcbDesignerPanel } from './components/PcbDesignerPanel';
@@ -22,26 +22,27 @@ export default function App() {
   const voltageSenseMode: VoltageSenseMode = '5v_divider';
   const powerFeedMode: PowerFeedMode = 'micro_usb';
 
-  // Shared server & MQTT configuration synced between ESP32 Firmware and VPS Installer
+  // Fixed, unchanging server MQTT username (never randomized or mutated unless explicitly requested)
+  const mqttUser = FIXED_MQTT_USER;
   const [serverIp, setServerIp] = useState('185.43.33.11');
   const [mqttPort, setMqttPort] = useState(1883);
-  const [mqttUser, setMqttUser] = useState('silentsho_admin');
   const [mqttPass, setMqttPass] = useState(() => {
     try {
       const saved = window.localStorage.getItem('silentsho_mqtt_pass');
-      if (saved && saved.trim()) return saved;
-      const fresh = generateRandomMqttPassword(14);
-      window.localStorage.setItem('silentsho_mqtt_pass', fresh);
-      return fresh;
+      return saved ? saved.trim() : '';
     } catch {
-      return generateRandomMqttPassword(14);
+      return '';
     }
   });
 
   const handleSetMqttPass = (val: string) => {
     setMqttPass(val);
     try {
-      window.localStorage.setItem('silentsho_mqtt_pass', val);
+      if (val) {
+        window.localStorage.setItem('silentsho_mqtt_pass', val);
+      } else {
+        window.localStorage.removeItem('silentsho_mqtt_pass');
+      }
     } catch {
       // ignore storage errors
     }
@@ -157,10 +158,8 @@ export default function App() {
             mqttPort={mqttPort}
             onChangeMqttPort={setMqttPort}
             mqttUser={mqttUser}
-            onChangeMqttUser={setMqttUser}
             mqttPass={mqttPass}
             onChangeMqttPass={handleSetMqttPass}
-            onRegenerateMqttPass={() => handleSetMqttPass(generateRandomMqttPassword(14))}
             phaseMode={phaseMode}
             voltageSenseMode={voltageSenseMode}
           />
@@ -173,10 +172,8 @@ export default function App() {
             mqttPort={mqttPort}
             onChangeMqttPort={setMqttPort}
             mqttUser={mqttUser}
-            onChangeMqttUser={setMqttUser}
             mqttPass={mqttPass}
             onChangeMqttPass={handleSetMqttPass}
-            onRegenerateMqttPass={() => handleSetMqttPass(generateRandomMqttPassword(14))}
           />
         )}
 

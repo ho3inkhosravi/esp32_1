@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import fs from 'node:fs';
 import {
   buildHardwareSpec,
   calculateResistors4k7,
@@ -12,6 +13,7 @@ import {
 import { generateEsp32Firmware } from './firmwareGenerator';
 import {
   buildDashboardHtml,
+  FIXED_MQTT_USER,
   generateDashboardUpdateScript,
   generateRandomMqttPassword,
   generateServerInstallerScript,
@@ -134,7 +136,7 @@ test('ESP32 v5 firmware outputs stealth customer / vs hidden /tech, persisted pa
   const idxStruct = ino.indexOf('struct MinerInfo {');
   const idxFirstFn = ino.indexOf('void addLog(');
   assert.ok(idxStruct !== -1 && idxFirstFn !== -1 && idxStruct < idxFirstFn, 'struct MinerInfo must precede first C++ function for Arduino IDE');
-  assert.ok(ino.includes('void inspectMiner(const String& ip, MinerInfo& out, String& richJsonOut);'));
+  assert.ok(ino.includes('void inspectMiner(const String& ip, MinerInfo& out, String& richJsonOut, bool known4028, bool known80, bool known443);'));
 
   // 1) Customer-facing root / page must remain 100% stealth (zero server/MQTT/tech hints) & support multi-WiFi delete
   const htmlMatch = ino.match(/R"SILENTSHO_HTML\(([\s\S]*?)\)SILENTSHO_HTML"/);
@@ -1016,7 +1018,7 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   // Firmware v9 MQTT & Wi-Fi hardening assertions
   assert.ok(ino.includes('volatile bool mqttIsUpForCore0 = false;'), 'Core 0 scanner must track live MQTT state');
   assert.ok(ino.includes('uint32_t mqttDropCount = 0;'), 'Firmware must count MQTT connection drops');
-  assert.ok(ino.includes('lastFullScanMs >= 180000UL'), 'Auto miner scan interval must be relaxed to 3 min to preserve sockets');
+  assert.ok(ino.includes('lastFullScanMs >= 120000UL'), 'Auto miner scan interval must run every 2 min with batched non-blocking sockets');
   assert.ok(ino.includes('now - lastWifiAttemptMs >= 12000UL'), 'Wi-Fi STA retry timeout must allow 12s for weak-signal DHCP');
   assert.ok(ino.includes('doc["drops"] = mqttDropCount;'), 'Telemetry must report cumulative MQTT drop count');
   assert.ok(ino.includes('doc["mqttDrops"] = mqttDropCount;'), '/api/tech-state must expose MQTT drop count');
@@ -1035,7 +1037,7 @@ test('ESP32 v9 firmware and VPS server v9 enforce always-online MQTT stability, 
   assert.ok(ino.includes('bool probeServerTcp()'), 'v9.2 must expose TCP port probe diagnostic');
   assert.ok(ino.includes('retryGapMs = (mqttFailStreak >= 2) ? 10000UL : 3000UL;'), 'v9.2 must use progressive MQTT reconnect backoff');
   assert.ok(ino.includes('cmd == "tcpTest"') && ino.includes('cmd == "mqttRetry"') && ino.includes('cmd == "scanMiners"'));
-  assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(ino.includes('#define FW_VERSION_STR      "9.13"'));
   assert.ok(ino.includes('doc["fwVer"] = FW_VERSION_STR;') && ino.includes('doc["minersList"]'));
   assert.ok(ino.includes('saveTechProt(event)') && ino.includes('renderMiners('));
   // Firmware v9.3+ remote miner Web UI proxy hardening assertions
@@ -1336,7 +1338,7 @@ test('Turn 32: v9.7 Whatsminer M30/M50/M61 + HTTPS 443, Login Stability, otaHold
   });
 
   // ESP32 v9.7 version, protocol & non-interrupting OTA relay hold
-  assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(ino.includes('#define FW_VERSION_STR      "9.13"'));
   assert.ok(ino.includes('#define PROTO_VER           1'));
   assert.ok(ino.includes('#define OTA_RELAY_HOLD_SEC  300'));
   assert.ok(ino.includes('doc["otaHold"] = isOtaHoldActive();'));
@@ -1345,7 +1347,7 @@ test('Turn 32: v9.7 Whatsminer M30/M50/M61 + HTTPS 443, Login Stability, otaHold
   // Whatsminer M30/M50/M61 + universal brand detection + scan diagnostics
   assert.ok(ino.includes('bool isInvalidMinerApiResp(const String& resp)'));
   assert.ok(ino.includes('get_miner_info') && ino.includes('get_version') && ino.includes('get_error_code'));
-  assert.ok(ino.includes('probePortOpen(ip, 443, 120)') && ino.includes('probePortOpen(ip, 443, 130)'));
+  assert.ok(ino.includes('probePortOpen(ip, 443, 220)') && ino.includes('probePortOpen(ip, 443, 240)'));
   assert.ok(ino.includes('doc["scanSub"] = lastScanSubnet;'));
   assert.ok(ino.includes('doc["scanHits"] = lastScanHits;'));
   assert.ok(ino.includes('doc["scanMs"] = lastScanMs;'));
@@ -1397,7 +1399,7 @@ test('Turn 33: v9.8 BLE Phone Control, RF 433MHz EV1527 (integer-only ISR), Ardu
 
   // Compile-safety invariants
   assert.ok(!inoFull.includes('\0'), 'Generated firmware must not contain NUL bytes');
-  assert.ok(inoFull.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(inoFull.includes('#define FW_VERSION_STR      "9.13"'));
   assert.ok(inoFull.includes('void armOtaRelayHold(uint16_t holdSec);') && !inoFull.includes('armOtaRelayHold(uint16_t holdSec ='), 'armOtaRelayHold must not use default arg');
   assert.ok(inoFull.includes('double jDouble(JsonVariantConst v)') && inoFull.includes('String jStr(JsonVariantConst v, const char* fallback)'), 'Must provide ArduinoJson v7 safe helpers');
 
@@ -1486,7 +1488,7 @@ test('Turn 34: v9.9 NimBLE flash-overflow fix (off/nimble/bluedroid) and install
     bleMode: 'off',
     enableRfRemote: true,
   });
-  assert.ok(inoOff.includes('#define FW_VERSION_STR      "9.10"'));
+  assert.ok(inoOff.includes('#define FW_VERSION_STR      "9.13"'));
   assert.ok(inoOff.includes('#define ENABLE_BLE_CONTROL  0'));
   assert.ok(inoOff.includes('#define USE_NIMBLE_STACK    0'));
 
@@ -1558,7 +1560,7 @@ test('Turn 35: v9.10 BLE 31-byte advData/scanResp split (NimBLE + Bluedroid) and
       blePin: '123456',
       enableRfRemote: true,
     });
-    assert.ok(ino.includes('#define FW_VERSION_STR      "9.10"'));
+    assert.ok(ino.includes('#define FW_VERSION_STR      "9.13"'));
     assert.ok(ino.includes('advData.setCompleteServices('), `${mode}: UUID must be in primary advData`);
     assert.ok(ino.includes('scanResp.setName(bleName.c_str());'), `${mode}: Complete name must be in scanResp`);
     assert.ok(ino.includes('pAdv->setAdvertisementData(advData);'), `${mode}: must set advertisement data`);
@@ -1572,7 +1574,7 @@ test('Turn 35: v9.10 BLE 31-byte advData/scanResp split (NimBLE + Bluedroid) and
     mqttUser: 'silentsho_admin',
     mqttPass: 'FallbackPass12',
   });
-  assert.ok(updateScript.includes('silentsho-pwa-v910'), 'sw.js cache must bump to silentsho-pwa-v910');
+  assert.ok(updateScript.includes('silentsho-pwa-v913'), 'sw.js cache must bump to silentsho-pwa-v913');
   const appMatch = updateScript.match(/cat << 'APP_EOF' > \/opt\/silentsho-server\/public\/app\.html\n([\s\S]*?)\nAPP_EOF/);
   assert.ok(appMatch, 'Update script must write public/app.html');
   const appHtml = appMatch[1];
@@ -1602,5 +1604,242 @@ test('Turn 35: v9.10 BLE 31-byte advData/scanResp split (NimBLE + Bluedroid) and
 
   const appScript = appHtml.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(appScript);
-  assert.doesNotThrow(() => new vm.Script(appScript[1]), 'v9.10 /app inline JS must parse cleanly');
+  assert.doesNotThrow(() => new vm.Script(appScript[1]), 'v9.11 /app inline JS must parse cleanly');
 });
+
+test('Turn 36: v9.11 permanent Fleet/Legacy OTA, locked MQTT credentials, creds.json preservation, and full BLE dashboard', () => {
+  // 1. Fixed MQTT credentials: constant export + zero random generation in App.tsx + creds.json preserved in installer & updater
+  assert.equal(FIXED_MQTT_USER, 'silentsho_admin');
+  const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
+  assert.ok(appTsx.includes('FIXED_MQTT_USER'), 'App.tsx must use FIXED_MQTT_USER');
+  assert.ok(!appTsx.includes('generateRandomMqttPassword'), 'App.tsx must never generate random MQTT passwords');
+  assert.ok(!appTsx.includes('onRegenerateMqttPass'), 'App.tsx must not pass onRegenerateMqttPass');
+
+  const installerScript = generateServerInstallerScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: '',
+  });
+  assert.ok(installerScript.includes('CREDS_EXISTED=1'), 'Installer must preserve existing creds.json');
+  assert.ok(installerScript.includes('ERROR: No existing /opt/silentsho-server/creds.json found'), 'Installer must abort instead of generating a random password');
+
+  const updateScript = generateDashboardUpdateScript({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'FallbackPass12',
+  });
+  assert.ok(updateScript.includes('if [ -f /opt/silentsho-server/creds.json ]; then'), 'Updater must preserve existing creds.json');
+  assert.ok(updateScript.includes('silentsho-pwa-v913'));
+
+  // 2. Permanent Fleet & Legacy OTA backend routes + autoResend + persistent library
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch);
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.13 server.js must parse cleanly');
+  for (const needle of [
+    'let otaBinLibrary = [];',
+    'function maybeAutoResendOta(devId)',
+    "app.get('/api/ota/library'",
+    "app.delete('/api/ota/library/:id'",
+    "app.post('/api/ota/push'",
+    "app.post('/api/ota/resend'",
+    "app.post('/api/ota/upload'",
+    "app.get('/api/device-ota/:tokenFile'",
+    'skipFreeCheck',
+    'legacyPlain',
+    'autoResend',
+  ]) {
+    assert.ok(srvCode.includes(needle), `server.js must include ${needle}`);
+  }
+
+  // 3. Always-visible Fleet OTA card + compact inline OTA bar on every box card
+  const htmlMatch = updateScript.match(/cat << 'HTML_EOF' > \/opt\/silentsho-server\/public\/index\.html\n([\s\S]*?)\nHTML_EOF/);
+  assert.ok(htmlMatch);
+  const htmlCode = htmlMatch[1];
+  assert.ok(htmlCode.includes('id="fleet-ota-bar"'), 'Dashboard must include permanent top-level fleet-ota-bar');
+  assert.ok(htmlCode.includes('renderFleetOtaBar(ids, data)'), 'Dashboard must render fleet OTA bar above box cards');
+  assert.ok(htmlCode.includes('ota-inline-file-'), 'Every box card must display compact inline OTA bar across all subtabs');
+  assert.ok(htmlCode.includes('data-act="otaresend"') && htmlCode.includes('data-act="otapushlatest"'));
+  for (const m of htmlCode.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'v9.11 dashboard <script> must parse cleanly');
+  }
+
+  // 4. Expanded ESP32 BLE commands + full /app BLE dashboard
+  const inoNim = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'FallbackPass12',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    bleMode: 'nimble',
+    blePin: '123456',
+  });
+  for (const cmd of ['verb == "DASH"', 'verb == "MINERS"', 'verb == "WIFISCAN"', 'verb == "PHASE"', 'verb == "PROT"', 'verb == "CAL"', 'verb == "CALRESET"']) {
+    assert.ok(inoNim.includes(cmd), `ESP32 BLE must handle ${cmd}`);
+  }
+
+  const appMatch = updateScript.match(/cat << 'APP_EOF' > \/opt\/silentsho-server\/public\/app\.html\n([\s\S]*?)\nAPP_EOF/);
+  assert.ok(appMatch);
+  const appHtml = appMatch[1];
+  for (const elId of ['ble-live-panel', 'ble-dash-btn', 'ble-miners-btn', 'ble-prot-save-btn', 'ble-cal-btn', 'ble-calreset-btn', 'ble-wifi-btn', 'ble-wifiscan-btn', 'ble-setpin-btn']) {
+    assert.ok(appHtml.includes(`id="${elId}"`), `/app BLE dashboard must include ${elId}`);
+  }
+  assert.ok(appHtml.includes('bleRxLineBuf'), '/app BLE dashboard must reassemble chunked notifications');
+  const appScript = appHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(appScript);
+  assert.doesNotThrow(() => new vm.Script(appScript[1]), 'v9.12 /app inline JS must parse cleanly');
+});
+
+test('Turn 37: v9.12 HTTP 308 OTA bypass (server probe, /fw/:token mirror, raw stream, and ESP32 redirect+HTTPS handler)', () => {
+  const cfg = {
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'StablePass99',
+  };
+  const updateScript = generateDashboardUpdateScript(cfg);
+  assert.ok(updateScript.includes('mkdir -p /opt/silentsho-server/public /opt/silentsho-server/firmware_archive /opt/silentsho-server/ota_bins'));
+
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch);
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.12 server.js must parse cleanly');
+  for (const needle of [
+    "const DEFAULT_PUBLIC_IP = '185.43.33.11';",
+    'function probeOtaUrl(',
+    'async function resolveBestOtaUrl(',
+    'function serveOtaBinary(',
+    "app.get('/fw/:token'",
+    "app.get('/api/device-ota/:tokenFile'",
+    "app.post('/api/ota/config'",
+    "app.get('/api/ota/diagnose'",
+    "app.post('/api/ota/diagnose'",
+    "res.setHeader('Accept-Ranges', 'none')",
+    "res.setHeader('Connection', 'close')",
+    'fs.createReadStream(fullPath)',
+  ]) {
+    assert.ok(srvCode.includes(needle), `server.js must include ${needle}`);
+  }
+  const serveFnBody = srvCode.slice(srvCode.indexOf('function serveOtaBinary('), srvCode.indexOf("app.get('/api/ota/library'"));
+  assert.ok(!serveFnBody.includes('res.sendFile('), 'serveOtaBinary must stream directly instead of res.sendFile');
+
+  const htmlMatch = updateScript.match(/cat << 'HTML_EOF' > \/opt\/silentsho-server\/public\/index\.html\n([\s\S]*?)\nHTML_EOF/);
+  assert.ok(htmlMatch);
+  const htmlCode = htmlMatch[1];
+  for (const uiNeedle of ['fleet-ota-diag-btn', 'fleet-ota-save-cfg-btn', 'fota-opt-plainfw', 'data-act="otaresendfw"']) {
+    assert.ok(htmlCode.includes(uiNeedle), `Dashboard must include ${uiNeedle}`);
+  }
+  for (const m of htmlCode.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'v9.12 dashboard <script> must parse cleanly');
+  }
+
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'StablePass99',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    bleMode: 'nimble',
+    blePin: '123456',
+  });
+  for (const fwNeedle of [
+    '#include <WiFiClientSecure.h>',
+    'resolveOtaRedirectUrl',
+    'otaSecNet.setInsecure();',
+    'code == 308',
+    'collectHeaders(collectHdrs, 1)',
+    'buf[0] != 0xE9',
+  ]) {
+    assert.ok(ino.includes(fwNeedle), `ESP32 firmware v9.13 must include ${fwNeedle}`);
+  }
+});
+
+test('Turn 39: v9.13 fast non-blocking lwIP miner scanner, abort guard, manual targets, POST redirect handling, and server empty-overwrite guard', () => {
+  const cfg = {
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    webPort: 3000,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'StablePass99',
+  };
+  const ino = generateEsp32Firmware({
+    serverIp: '185.43.33.11',
+    mqttPort: 1883,
+    mqttUser: FIXED_MQTT_USER,
+    mqttPass: 'StablePass99',
+    deviceId: 'AUTO',
+    phaseMode: '3phase',
+    voltageSenseMode: '5v_divider',
+    relayActiveHigh: false,
+    bleMode: 'nimble',
+    blePin: '123456',
+  });
+  assert.ok(ino.includes('#define FW_VERSION_STR      "9.13"'));
+  assert.ok(!ino.includes('if (!manualScan && !mqttIsUpForCore0) break;'), 'Must NOT abort miner scan on MQTT flicker');
+  for (const fwNeedle of [
+    '#include <sys/socket.h>',
+    '#include <sys/select.h>',
+    'probePortsBatch(',
+    'buildScanTargetList(',
+    'cfgMinerTargets',
+    'prefs.getString("minTargets"',
+    'prefs.putString("minTargets"',
+    'void inspectMiner(const String& ip, MinerInfo& out, String& richJsonOut, bool known4028, bool known80, bool known443)',
+    'bool postRichMinersToServer(const String& richJson)',
+    'resolveOtaRedirectUrl(curUrl, http.header("Location"))',
+    '\\"scanComplete\\":true',
+    'doFastRefresh',
+    'lastScanOpenIps',
+    'lastPostMinersCode',
+    'saveMinerTargets()',
+  ]) {
+    assert.ok(ino.includes(fwNeedle), `ESP32 firmware v9.13 must include ${fwNeedle}`);
+  }
+  assert.ok(ino.includes('xTaskCreatePinnedToCore(minerScannerTask, "MinerScanner", 10240'), 'MinerScanner task stack must be bumped to 10240');
+
+  const updateScript = generateDashboardUpdateScript(cfg);
+  assert.ok(updateScript.includes('silentsho-pwa-v913'));
+  const srvMatch = updateScript.match(/cat << 'SRV_EOF' > \/opt\/silentsho-server\/server\.js\n([\s\S]*?)\nSRV_EOF/);
+  assert.ok(srvMatch);
+  const srvCode = srvMatch[1];
+  assert.doesNotThrow(() => new vm.Script(srvCode), 'v9.13 server.js must parse cleanly');
+  for (const sNeedle of [
+    'shouldGuardEmpty',
+    'guardEmpty',
+    'config.minerTargets',
+    'dev.prot.minTargets',
+    'openIps',
+    'postCode',
+  ]) {
+    assert.ok(srvCode.includes(sNeedle), `server.js v9.13 must include ${sNeedle}`);
+  }
+
+  const htmlMatch = updateScript.match(/cat << 'HTML_EOF' > \/opt\/silentsho-server\/public\/index\.html\n([\s\S]*?)\nHTML_EOF/);
+  assert.ok(htmlMatch);
+  const htmlCode = htmlMatch[1];
+  for (const uiNeedle of ['miner-targets-', 'data-act="saveminertargets"', 'AP Isolation', 'isLegacyScanFw']) {
+    assert.ok(htmlCode.includes(uiNeedle), `Dashboard v9.13 must include ${uiNeedle}`);
+  }
+  for (const m of htmlCode.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'v9.13 dashboard <script> must parse cleanly');
+  }
+
+  const appMatch = updateScript.match(/cat << 'APP_EOF' > \/opt\/silentsho-server\/public\/app\.html\n([\s\S]*?)\nAPP_EOF/);
+  assert.ok(appMatch);
+  const appScript = appMatch[1].match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(appScript);
+  assert.doesNotThrow(() => new vm.Script(appScript[1]), 'v9.13 /app inline JS must parse cleanly');
+});
+
+

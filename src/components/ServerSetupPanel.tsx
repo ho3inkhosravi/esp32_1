@@ -9,10 +9,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Lock,
   RefreshCw,
   Server,
   ShieldCheck,
   Terminal,
+  Unlock,
 } from 'lucide-react';
 
 interface ServerSetupPanelProps {
@@ -21,10 +23,8 @@ interface ServerSetupPanelProps {
   mqttPort: number;
   onChangeMqttPort: (val: number) => void;
   mqttUser: string;
-  onChangeMqttUser: (val: string) => void;
   mqttPass: string;
   onChangeMqttPass: (val: string) => void;
-  onRegenerateMqttPass: () => void;
 }
 
 export const ServerSetupPanel: React.FC<ServerSetupPanelProps> = ({
@@ -33,11 +33,10 @@ export const ServerSetupPanel: React.FC<ServerSetupPanelProps> = ({
   mqttPort,
   onChangeMqttPort,
   mqttUser,
-  onChangeMqttUser,
   mqttPass,
   onChangeMqttPass,
-  onRegenerateMqttPass,
 }) => {
+  const [mqttPassUnlocked, setMqttPassUnlocked] = useState(false);
   const [webPort, setWebPort] = useState(3000);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -213,41 +212,50 @@ export const ServerSetupPanel: React.FC<ServerSetupPanelProps> = ({
 
           <div>
             <label htmlFor="srv-mqtt-user" className="block text-xs font-semibold text-slate-700 mb-1">
-              نام کاربری MQTT
+              نام کاربری MQTT (ثابت و قفل‌شده)
             </label>
-            <input
-              id="srv-mqtt-user"
-              type="text"
-              dir="ltr"
-              value={mqttUser}
-              onChange={(e) => onChangeMqttUser(e.target.value)}
-              className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
-            />
+            <div className="flex items-center gap-1.5 w-full px-3 py-2 text-xs font-mono bg-slate-100 border border-slate-300 rounded-lg text-slate-700" dir="ltr">
+              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span id="srv-mqtt-user" className="font-semibold select-all">{mqttUser}</span>
+            </div>
           </div>
 
           <div>
             <label htmlFor="srv-mqtt-pass" className="block text-xs font-semibold text-slate-700 mb-1">
-              رمز عبور MQTT
+              رمز عبور ثابت MQTT (هرگز خودکار عوض نمی‌شود)
             </label>
             <div className="flex gap-1">
               <input
                 id="srv-mqtt-pass"
-                type="text"
+                type={mqttPassUnlocked ? 'text' : 'password'}
                 dir="ltr"
+                readOnly={!mqttPassUnlocked}
                 value={mqttPass}
+                placeholder="رمز creds.json سرور را بچسبانید"
                 onChange={(e) => onChangeMqttPass(e.target.value)}
-                className="w-full px-2.5 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
+                className={`w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg ${
+                  mqttPassUnlocked ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-600'
+                }`}
               />
               <button
                 type="button"
-                onClick={onRegenerateMqttPass}
-                className="px-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer"
-                title="ساخت رمز جدید"
-                aria-label="ساخت رمز جدید"
+                onClick={() => setMqttPassUnlocked((prev) => !prev)}
+                className={`px-2.5 border rounded-lg cursor-pointer transition-colors ${
+                  mqttPassUnlocked
+                    ? 'bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+                }`}
+                title={mqttPassUnlocked ? 'قفل کردن مجدد رمز MQTT' : 'باز کردن یک‌باره برای چسباندن رمز فعلی VPS'}
+                aria-label={mqttPassUnlocked ? 'قفل کردن رمز MQTT' : 'باز کردن قفل رمز MQTT'}
               >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-700" />
+                {mqttPassUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
               </button>
             </div>
+            {!mqttPass && (
+              <p className="text-[10px] text-rose-700 font-semibold mt-1 leading-4">
+                برای نصب تازه یا تطبیق با <code className="font-mono" dir="ltr">creds.json</code>، قفل را باز کنید و رمز ثابت را وارد کنید. اسکریپت آپدیت و نصب مجدد هرگز رمز فعلی VPS را تغییر نمی‌دهد.
+              </p>
+            )}
           </div>
         </div>
       </section>
@@ -288,10 +296,10 @@ export const ServerSetupPanel: React.FC<ServerSetupPanelProps> = ({
           <div>
             <div className="flex items-center gap-2 font-bold text-indigo-950 text-base">
               <RefreshCw className="w-4 h-4 text-indigo-700" />
-              <h2>آپدیت فوری سرور (نسخه ۹: تشخیص ۱۸ ثانیه‌ای قطع ارتباط، ثبت ساعت دقیق قطع/وصل و هشدار فرمان)</h2>
+              <h2>آپدیت فوری سرور (نسخه ۹.۱۳: اسکنر سریع و عیب‌یابی کامل ماینرها + OTA ضد HTTP 308 + حفظ ثابت creds.json)</h2>
             </div>
             <p className="text-xs text-indigo-900/90 mt-1 leading-6">
-              این دستور در ۱۰ ثانیه سرور شما را بدون پاک شدن تنظیمات یا رمز MQTT به نسخه ۹ ارتقا می‌دهد: <strong>۱) ناظر ۱۸ ثانیه‌ای قطعی (<span className="font-mono" dir="ltr">Watchdog</span>)</strong> + رفع باگ نمایش آنلاین کاذب پس از <code className="font-mono" dir="ltr">LWT</code>، <strong>۲) تاریخچه دقیق ساعت:دقیقه:ثانیه قطع و وصل (<span className="font-mono" dir="ltr">connHistoryByDevice</span>) و مدت زمان قطعی با بنر قرمز واضح</strong>، <strong>۳) هشدار فوری در داشبورد هنگام ارسال فرمان به باکس آفلاین یا قفل‌شده روی <span className="font-mono" dir="ltr">VoltLock</span></strong>، <strong>۴)</strong> آپدیت بی‌سیم <code className="font-mono" dir="ltr">.bin OTA</code> از سرور، درایور رله 2TY، تست ۶۰ ثانیه‌ای، و تانل ماینرها.
+              این دستور بدون دست زدن به <strong>نام کاربری و رمز ثابت MQTT (<span className="font-mono" dir="ltr">creds.json</span>)</strong> سرور را در ۱۰ ثانیه به <strong>v9.13</strong> ارتقا می‌دهد: <strong>۱) محافظت از لیست ماینرها در برابر پاک‌شدن با اسکن ناقص + نمایش درصد پیشرفت اسکن، IPهای باز بدون پاسخ و کادر ثبت IP دستی/سابنت اضافی</strong>، <strong>۲) رفع کامل خطای <span className="font-mono" dir="ltr">HTTP 308</span> در OTA تمام ماژول‌های قدیمی دست مشتری بدون کابل USB (<span className="font-mono" dir="ltr">/fw/</span> + تست خودکار لینک)</strong>، <strong>۳) داشبورد کامل بلوتوث در <span className="font-mono" dir="ltr">/app</span></strong>، و حفظ کامل تمام امکانات قبلی.
             </p>
           </div>
 
